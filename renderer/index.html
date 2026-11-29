@@ -2,413 +2,572 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Techbay POS</title>
   <style>
-    * { box-sizing: border-box; font-family: "Segoe UI", Arial, sans-serif; }
-    body { margin: 0; height: 100vh; background: #f3f4f6; color: #111827; }
+    * { box-sizing: border-box; font-family: Segoe UI, Arial, sans-serif; }
+    body { margin: 0; background: #f4f6f9; color: #1e293b; }
 
-    /* Auth Gate Screen */
+    /* Client Authorization Gate */
     #authGate {
-      display: flex; align-items: center; justify-content: center;
-      height: 100vh; padding: 20px; background: #eef2ff;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
     }
     .auth-card {
-      width: 100%; max-width: 420px; background: #fff; border: 1px solid #cbd5e1;
-      border-radius: 10px; padding: 24px; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+      width: 100%;
+      max-width: 420px;
+      background: #ffffff;
+      border-radius: 12px;
+      padding: 28px;
+      box-shadow: 0 20px 45px rgba(15, 23, 42, 0.35);
     }
-    .auth-card h2 { margin: 0 0 6px; color: #1e3a8a; }
-    .auth-card p { margin: 0 0 16px; font-size: 13px; color: #475569; }
-    .field { margin-bottom: 12px; }
-    .field label { display: block; font-size: 12px; font-weight: 600; margin-bottom: 4px; color: #334155; }
-    .field input { width: 100%; }
+    .auth-card h2 { margin: 0 0 6px; font-size: 22px; color: #0f172a; }
+    .auth-card p { margin: 0 0 18px; font-size: 13px; color: #64748b; }
+    .auth-card label { display: block; margin-top: 12px; font-size: 13px; font-weight: 600; color: #334155; }
+    .auth-card input {
+      width: 100%;
+      margin-top: 6px;
+      padding: 10px 12px;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      font-size: 14px;
+    }
+    .auth-card button {
+      width: 100%;
+      margin-top: 18px;
+      padding: 11px 14px;
+      font-size: 14px;
+    }
+    #authGateStatus { margin-top: 12px; font-size: 12px; color: #b91c1c; min-height: 18px; }
 
     /* App Shell */
-    #appShell { display: none; height: 100vh; width: 100%; }
-    #appShell.active { display: flex; }
-
+    .app { display: none; min-height: 100vh; }
+    .app.active { display: flex; }
     .sidebar {
-      width: 225px; background: #1e3a8a; color: #fff;
-      display: flex; flex-direction: column; justify-content: space-between; overflow-y: auto;
+      width: 230px;
+      background: #0f172a;
+      color: #fff;
+      display: flex;
+      flex-direction: column;
+      padding: 16px 10px;
+      gap: 6px;
+      flex-shrink: 0;
     }
-    .brand { padding: 15px 16px; font-size: 18px; font-weight: 700; border-bottom: 1px solid rgba(255,255,255,0.16); }
+    .brand { font-size: 18px; font-weight: 700; padding: 6px 12px 14px; border-bottom: 1px solid #1e293b; }
+    .client-badge {
+      font-size: 11px;
+      color: #93c5fd;
+      background: #1e293b;
+      padding: 6px 10px;
+      border-radius: 6px;
+      margin: 4px 2px 8px;
+      word-break: break-word;
+    }
     .nav-btn {
-      width: 100%; border: none; background: transparent; color: #e2e8f0;
-      text-align: left; padding: 10px 16px; cursor: pointer; font-size: 14px;
+      background: transparent; color: #cbd5e1; border: none; text-align: left;
+      padding: 10px 12px; border-radius: 6px; cursor: pointer; font-size: 14px;
     }
-    .nav-btn:hover, .nav-btn.active { background: #1d4ed8; color: #fff; font-weight: 600; }
-    .side-footer { padding: 12px; background: rgba(0,0,0,0.22); font-size: 12px; }
-
-    .main { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+    .nav-btn:hover { background: #1e293b; color: #fff; }
+    .nav-btn.active { background: #2563eb; color: #fff; font-weight: 600; }
+    .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
     .topbar {
-      background: #fff; border-bottom: 1px solid #e5e7eb; padding: 10px 18px;
+      background: #fff; border-bottom: 1px solid #e2e8f0; padding: 12px 20px;
       display: flex; justify-content: space-between; align-items: center; gap: 12px;
     }
-    .content { flex: 1; padding: 16px; overflow-y: auto; }
-    .panel { display: none; background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; padding: 14px; }
+    .content { padding: 18px 20px; flex: 1; }
+    .panel { display: none; }
     .panel.active { display: block; }
-
-    .split { display: grid; grid-template-columns: 1.3fr 1fr; gap: 16px; align-items: start; }
-    .table-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(155px, 1fr)); gap: 12px; margin-top: 12px; }
-    .table-card { border-radius: 8px; padding: 12px; cursor: pointer; border: 2px solid transparent; }
-    .table-card.empty { background: #f0fdf4; border-color: #86efac; }
-    .table-card.active { background: #fff7ed; border-color: #fdba74; }
-    .table-card.selected { outline: 3px solid #1d4ed8; }
-    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; color: #fff; margin: 6px 0; }
-    .badge.empty { background: #16a34a; }
-    .badge.active { background: #ea580c; }
-
-    .row { display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; align-items: center; }
-    input, select { padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; }
-    button {
-      padding: 8px 12px; border: none; border-radius: 6px; cursor: pointer;
-      font-size: 13px; font-weight: 600; background: #1d4ed8; color: #fff;
+    .card {
+      background: #fff; border: 1px solid #e2e8f0; border-radius: 8px;
+      padding: 16px; margin-bottom: 16px;
     }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    input, select, textarea {
+      padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 14px;
+    }
+    button {
+      background: #2563eb; color: #fff; border: none; border-radius: 6px;
+      padding: 8px 14px; cursor: pointer; font-size: 14px;
+    }
+    button:hover { background: #1d4ed8; }
     button.secondary { background: #475569; }
-    button.success { background: #15803d; }
-    button.warn { background: #ea580c; }
-    button.danger { background: #b91c1c; }
+    button.secondary:hover { background: #334155; }
+    button.danger { background: #dc2626; }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+    th, td { border-bottom: 1px solid #e2e8f0; padding: 8px 10px; text-align: left; font-size: 13px; }
+    th { background: #f8fafc; font-weight: 600; }
+    .pos-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-top: 12px; }
+    .tile {
+      border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px; background: #eff6ff;
+      cursor: pointer; text-align: center;
+    }
+    .tile:hover { background: #dbeafe; }
 
-    table { width: 100%; border-collapse: collapse; margin-top: 8px; }
-    th, td { border: 1px solid #e5e7eb; padding: 8px 10px; text-align: left; font-size: 13px; }
-    th { background: #f8fafc; }
+    /* Tables Grid */
+    .table-cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(155px, 1fr));
+      gap: 12px;
+      margin-top: 12px;
+    }
+    .table-card {
+      border: 2px solid #cbd5e1;
+      border-radius: 10px;
+      padding: 14px;
+      background: #f8fafc;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      transition: transform 0.08s ease, border-color 0.12s ease;
+    }
+    .table-card:hover { transform: translateY(-1px); }
+    .table-card.active { background: #fef2f2; border-color: #ef4444; }
+    .table-card.empty { background: #f0fdf4; border-color: #22c55e; }
+    .table-card.selected { box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.35); }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      width: fit-content;
+    }
+    .badge.active { background: #fee2e2; color: #b91c1c; }
+    .badge.empty { background: #dcfce7; color: #15803d; }
 
     .receipt-box {
-      white-space: pre; overflow-x: auto; background: #f8fafc; border: 1px dashed #94a3b8;
-      padding: 12px; border-radius: 6px; font-family: "Consolas", "Courier New", monospace; font-size: 12px;
-      max-height: 360px; overflow-y: auto; line-height: 1.3;
+      white-space: pre; font-family: "Consolas", "Courier New", monospace;
+      background: #ffffff; color: #0f172a; padding: 16px; border-radius: 8px;
+      border: 1px dashed #94a3b8; max-width: 460px; font-size: 12px; line-height: 1.25;
+      overflow-x: auto;
     }
-    .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(145px, 1fr)); gap: 10px; margin-top: 10px; }
-    .tile { background: #1d4ed8; color: #fff; padding: 12px; border-radius: 8px; cursor: pointer; }
-    .tile:hover { background: #1e40af; }
-    .card-box { border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; margin-bottom: 12px; background: #f8fafc; }
+    .muted { color: #64748b; font-size: 12px; }
+    .sync-box { margin-top: auto; padding-top: 12px; border-top: 1px solid #1e293b; }
+
+    /* Hidden cloud credentials in Setup */
+    .hidden-cloud-config {
+      display: none !important;
+    }
   </style>
 </head>
 <body>
-  <!-- AUTHORIZATION GATE -->
+  <!-- Client Authorization Gate -->
   <div id="authGate">
     <div class="auth-card">
-      <h2>Techbay POS Authorization</h2>
-      <p>Enter your Client ID and Access Key to verify workspace and pull cloud data.</p>
-      <div class="field">
-        <label for="authClientId">Client ID</label>
-        <input id="authClientId" type="text" placeholder="e.g. techbay2026" />
-      </div>
-      <div class="field">
-        <label for="authAccessKey">Access Key</label>
-        <input id="authAccessKey" type="password" placeholder="Enter Access Key" />
-      </div>
-      <button id="btnAuthorizeClient" type="button" style="width:100%;">Authorize & Pull Data</button>
-      <div id="authGateStatus" style="margin-top:12px;font-size:13px;color:#1d4ed8;"></div>
+      <h2>Techbay POS Login</h2>
+      <p>Enter your Client ID and Access Key to load your workspace.</p>
+
+      <label for="authClientId">Client ID</label>
+      <input id="authClientId" type="text" placeholder="e.g. CLIENT_001" autocomplete="username" />
+
+      <label for="authAccessKey">Access Key</label>
+      <input id="authAccessKey" type="password" placeholder="Enter client access key" autocomplete="current-password" />
+
+      <button id="btnAuthorizeClient" type="button">Authorize &amp; Open POS</button>
+      <div id="authGateStatus"></div>
     </div>
   </div>
 
-  <!-- MAIN APPLICATION -->
-  <div id="appShell">
+  <div class="app" id="appShell">
     <aside class="sidebar">
-      <div>
-        <div class="brand">Techbay POS</div>
-        <button class="nav-btn active" data-tab="tab-tables">Tables & Billing</button>
-        <button class="nav-btn" data-tab="tab-dashboard">Dashboard (POS Grid)</button>
-        <button class="nav-btn" data-tab="tab-products">Products</button>
-        <button class="nav-btn" data-tab="tab-purchase">Purchase</button>
-        <button class="nav-btn" data-tab="tab-purchase-return">Purchase Return</button>
-        <button class="nav-btn" data-tab="tab-expense">Expense</button>
-        <button class="nav-btn" data-tab="tab-customers">Customers</button>
-        <button class="nav-btn" data-tab="tab-receipt">Receipt</button>
-        <button class="nav-btn" data-tab="tab-sale-return">Sale Return</button>
-        <button class="nav-btn" data-tab="tab-report">Report</button>
-        <button class="nav-btn" data-tab="tab-printer">Printer</button>
-        <button class="nav-btn" data-tab="tab-setup">Setup</button>
-      </div>
+      <div class="brand">Techbay POS</div>
+      <div class="client-badge" id="activeClientLabel">Client: -</div>
+      <button class="nav-btn active" data-tab="tab-tables">Tables &amp; Billing</button>
+      <button class="nav-btn" data-tab="tab-dashboard">Dashboard (POS Grid)</button>
+      <button class="nav-btn" data-tab="tab-products">Products</button>
+      <button class="nav-btn" data-tab="tab-customers">Customers</button>
+      <button class="nav-btn" data-tab="tab-purchase">Purchase</button>
+      <button class="nav-btn" data-tab="tab-purchase-return">Purchase Return</button>
+      <button class="nav-btn" data-tab="tab-expense">Expense</button>
+      <button class="nav-btn" data-tab="tab-sale-return">Sale Return</button>
+      <button class="nav-btn" data-tab="tab-receipt">Receipt</button>
+      <button class="nav-btn" data-tab="tab-report">Report</button>
+      <button class="nav-btn" data-tab="tab-printer">Printer Setup</button>
+      <button class="nav-btn" data-tab="tab-setup">Setup</button>
 
-      <div class="side-footer">
-        <div id="activeClientLabel">Client: -</div>
-        <div id="syncStatus" style="margin-top:6px;color:#fde68a;">Ready</div>
-        <div class="row" style="margin-top:8px;margin-bottom:0;">
-          <button id="btnSyncCloud" type="button" style="padding:6px 10px;font-size:12px;">Sync Now</button>
-          <button id="btnLogoutClient" type="button" class="secondary" style="padding:6px 10px;font-size:12px;">Switch ID</button>
-        </div>
+      <div class="sync-box">
+        <button id="btnSyncCloud" style="width:100%;">Sync Now</button>
+        <div id="syncStatus" class="muted" style="color:#94a3b8;margin-top:6px;">Idle</div>
+        <button id="btnLogoutClient" class="secondary" style="width:100%;margin-top:8px;">Lock / Switch Client</button>
       </div>
     </aside>
 
     <div class="main">
       <header class="topbar">
-        <strong id="headerTitle" style="font-size:17px;">Tables & Billing</strong>
-        <span id="topNotice" style="font-size:13px;color:#15803d;font-weight:600;"></span>
+        <strong id="headerTitle">Tables &amp; Billing</strong>
+        <span id="topNotice" class="muted"></span>
       </header>
 
-      <div class="content">
-        <!-- 1. DEFAULT OPENING TAB: TABLES + BILLING BOX -->
+      <main class="content">
+        <!-- TABLES & BILLING -->
         <section id="tab-tables" class="panel active">
-          <div class="split">
-            <div>
+          <div class="grid-2">
+            <div class="card">
               <div class="row" style="justify-content:space-between;">
-                <strong id="tableSummaryCount">Active: 0 | Empty: 0</strong>
-                <div class="row" style="margin:0;">
+                <h3 style="margin:0;">Tables</h3>
+                <div class="row">
                   <button id="btnSelectTakeaway" type="button" class="secondary">Takeaway</button>
-                  <button id="btnAddTable" type="button" class="success">+ Add Table</button>
+                  <button id="btnAddTable" type="button">+ Add Table</button>
                 </div>
               </div>
-              <div id="tableCardsContainer" class="table-grid"></div>
+              <div id="tableSummaryCount" class="muted" style="margin-top:6px;">Active: 0 | Empty: 0</div>
+              <div id="tableCardsContainer" class="table-cards"></div>
             </div>
 
-            <div style="border:1px solid #e5e7eb;border-radius:8px;padding:12px;background:#fafafa;">
-              <h3 style="margin:0 0 10px;">Billing Box — <span id="activeTargetLabel">Takeaway</span></h3>
-              <div class="row">
-                <input id="billCustomerName" type="text" placeholder="Customer Name" value="v" style="flex:1;" />
-                <select id="billPaymentMethod">
-                  <option value="Cash">Cash Payment</option>
-                  <option value="UPI">UPI Payment</option>
-                  <option value="Card">Card Payment</option>
-                  <option value="Credit">Credit</option>
-                </select>
+            <div class="card">
+              <div class="row" style="justify-content:space-between;">
+                <h3 style="margin:0;">Billing Box</h3>
+                <strong id="activeTargetLabel">Takeaway</strong>
               </div>
-              <div class="row">
-                <select id="quickBillProduct" style="flex:1;"></select>
-                <input id="quickBillQty" type="number" min="1" step="1" value="1" style="width:75px;" />
+
+              <div class="row" style="margin-top:10px;">
+                <select id="quickBillProduct" style="flex:1;min-width:160px;"></select>
+                <input id="quickBillQty" type="number" min="1" value="1" style="width:76px;" />
                 <button id="btnQuickAddItem" type="button">+ Add</button>
               </div>
 
               <table>
                 <thead>
-                  <tr><th>Item</th><th>Qty</th><th>Rate</th><th>Total</th><th></th></tr>
+                  <tr><th>Item</th><th>Qty</th><th>Rate</th><th>Amount</th><th></th></tr>
                 </thead>
                 <tbody id="billingBoxBody"></tbody>
               </table>
 
-              <div class="row" style="margin-top:10px;justify-content:space-between;">
-                <label>Discount: <input id="billDiscount" type="number" min="0" step="0.01" value="0" style="width:90px;" /></label>
-                <strong id="billingBoxTotal">Total: 0.00</strong>
+              <div class="grid-3" style="margin-top:12px;">
+                <input id="billCustomerName" placeholder="Customer Name (default: v)" />
+                <select id="billPaymentMethod">
+                  <option value="Cash">Cash</option>
+                  <option value="Card">Card</option>
+                  <option value="UPI">UPI</option>
+                  <option value="Credit">Credit</option>
+                </select>
+                <input id="billDiscount" type="number" min="0" step="0.01" placeholder="Discount" value="0" />
               </div>
 
-              <div class="row">
-                <button id="btnAddMoreKot" type="button" class="warn">Add More (KOT)</button>
-                <button id="btnGenerateBill" type="button" class="success">Generate Bill & Charge</button>
-                <button id="btnPrintFromBox" type="button" class="secondary">Print Bill</button>
+              <div class="row" style="justify-content:space-between;margin-top:14px;">
+                <strong id="billingBoxTotal" style="font-size:18px;">Total: 0.00</strong>
+                <div class="row">
+                  <button id="btnAddMoreKot" type="button" class="secondary">Add More / KOT</button>
+                  <button id="btnGenerateBill" type="button">Generate Bill</button>
+                </div>
               </div>
 
-              <div id="latestBillPreview" class="receipt-box">Touch a table or add items to generate a bill.</div>
+              <div style="margin-top:14px;">
+                <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px;">
+                  <span class="muted">Latest Generated Bill Receipt</span>
+                  <button id="btnPrintFromBox" type="button" class="secondary">Print Bill</button>
+                </div>
+                <div id="latestBillPreview" class="receipt-box">No bill generated yet.</div>
+              </div>
             </div>
           </div>
         </section>
 
-        <!-- 2. DASHBOARD POS GRID -->
+        <!-- DASHBOARD (POS GRID) -->
         <section id="tab-dashboard" class="panel">
-          <div class="row" style="justify-content:space-between;">
-            <strong id="posGridTargetLabel">Target: Takeaway</strong>
-            <input id="posSearch" type="text" placeholder="Search product..." />
+          <div class="card">
+            <div class="row" style="justify-content:space-between;">
+              <h3 style="margin:0;">POS Quick Grid</h3>
+              <strong id="posGridTargetLabel">Target: Takeaway</strong>
+            </div>
+            <p class="muted">Tap any product tile to add to the active Table / Takeaway billing box.</p>
+            <input id="posSearch" placeholder="Search product by name..." style="width:100%;max-width:340px;" />
+            <div id="posProductTiles" class="pos-grid"></div>
           </div>
-          <div id="posProductTiles" class="tiles"></div>
         </section>
 
-        <!-- 3. PRODUCTS -->
+        <!-- PRODUCTS -->
         <section id="tab-products" class="panel">
-          <h3 style="margin-top:0;">Products</h3>
-          <div class="row">
-            <input id="prodSku" type="text" placeholder="SKU / Code" />
-            <input id="prodName" type="text" placeholder="Product Name" />
-            <input id="prodBuy" type="number" step="0.01" placeholder="Cost Price" style="width:115px;" />
-            <input id="prodSell" type="number" step="0.01" placeholder="Sale Price" style="width:115px;" />
-            <input id="prodStock" type="number" step="1" placeholder="Stock" style="width:95px;" />
-            <button id="btnAddProduct" type="button">Add Product</button>
+          <div class="card">
+            <h3>Add Product</h3>
+            <div class="grid-3">
+              <input id="prodSku" placeholder="SKU / Code" />
+              <input id="prodName" placeholder="Product Name" />
+              <input id="prodBuy" type="number" step="0.01" placeholder="Purchase Price" />
+              <input id="prodSell" type="number" step="0.01" placeholder="Sale Price" />
+              <input id="prodStock" type="number" step="1" placeholder="Opening Stock" />
+              <button id="btnAddProduct" type="button">Save Product</button>
+            </div>
           </div>
-          <table>
-            <thead>
-              <tr><th>SKU</th><th>Name</th><th>Cost</th><th>Sale</th><th>Stock</th></tr>
-            </thead>
-            <tbody id="tblProducts"></tbody>
-          </table>
+          <div class="card">
+            <h3>Product List</h3>
+            <table>
+              <thead><tr><th>SKU</th><th>Name</th><th>Buy</th><th>Sell</th><th>Stock</th></tr></thead>
+              <tbody id="tblProducts"></tbody>
+            </table>
+          </div>
         </section>
 
-        <!-- 4. PURCHASE -->
-        <section id="tab-purchase" class="panel">
-          <h3 style="margin-top:0;">Purchase</h3>
-          <div class="row">
-            <input id="purchSupplier" type="text" placeholder="Supplier Name" />
-            <select id="purchProduct"></select>
-            <input id="purchQty" type="number" step="0.01" placeholder="Qty" style="width:95px;" />
-            <button id="btnCreatePurchase" type="button">Record Purchase</button>
-          </div>
-          <table>
-            <thead>
-              <tr><th>ID</th><th>Supplier</th><th>Product</th><th>Qty</th><th>Total</th></tr>
-            </thead>
-            <tbody id="tblPurchases"></tbody>
-          </table>
-        </section>
-
-        <!-- 5. PURCHASE RETURN -->
-        <section id="tab-purchase-return" class="panel">
-          <h3 style="margin-top:0;">Purchase Return</h3>
-          <div class="row">
-            <select id="prPurchaseSelect"></select>
-            <input id="prQty" type="number" step="0.01" placeholder="Return Qty" style="width:110px;" />
-            <button id="btnAddPurchaseReturn" type="button">Record Return</button>
-          </div>
-          <table>
-            <thead>
-              <tr><th>ID</th><th>Purchase</th><th>Qty</th><th>Date</th></tr>
-            </thead>
-            <tbody id="tblPurchaseReturns"></tbody>
-          </table>
-        </section>
-
-        <!-- 6. EXPENSE -->
-        <section id="tab-expense" class="panel">
-          <h3 style="margin-top:0;">Expense</h3>
-          <div class="row">
-            <input id="expTitle" type="text" placeholder="Expense Title" />
-            <input id="expCategory" type="text" placeholder="Category" />
-            <input id="expAmount" type="number" step="0.01" placeholder="Amount" style="width:110px;" />
-            <button id="btnAddExpense" type="button">Add Expense</button>
-          </div>
-          <table>
-            <thead>
-              <tr><th>Title</th><th>Category</th><th>Amount</th><th>Date</th></tr>
-            </thead>
-            <tbody id="tblExpenses"></tbody>
-          </table>
-        </section>
-
-        <!-- 7. CUSTOMERS -->
+        <!-- CUSTOMERS -->
         <section id="tab-customers" class="panel">
-          <h3 style="margin-top:0;">Customers</h3>
-          <div class="row">
-            <input id="custName" type="text" placeholder="Customer Name" />
-            <input id="custPhone" type="text" placeholder="Phone" />
-            <input id="custAddress" type="text" placeholder="Address" />
-            <button id="btnAddCustomer" type="button">Add Customer</button>
+          <div class="card">
+            <h3>Add Customer</h3>
+            <div class="grid-3">
+              <input id="custName" placeholder="Customer Name" />
+              <input id="custPhone" placeholder="Phone" />
+              <input id="custAddress" placeholder="Address" />
+              <button id="btnAddCustomer" type="button">Save Customer</button>
+            </div>
           </div>
-          <table>
-            <thead>
-              <tr><th>Name</th><th>Phone</th><th>Address</th></tr>
-            </thead>
-            <tbody id="tblCustomers"></tbody>
-          </table>
+          <div class="card">
+            <h3>Customers</h3>
+            <table>
+              <thead><tr><th>Name</th><th>Phone</th><th>Address</th></tr></thead>
+              <tbody id="tblCustomers"></tbody>
+            </table>
+          </div>
         </section>
 
-        <!-- 8. RECEIPT -->
-        <section id="tab-receipt" class="panel">
-          <h3 style="margin-top:0;">Receipt</h3>
-          <div class="row">
-            <select id="receiptSaleSelect"></select>
-            <button id="btnPrintNow" type="button">Print Selected</button>
-            <button id="btnPrintDriverNow" type="button" class="secondary">Print via Windows Driver</button>
-            <button id="btnPrintEscposNow" type="button" class="warn">Print via ESC/POS</button>
+        <!-- PURCHASE -->
+        <section id="tab-purchase" class="panel">
+          <div class="card">
+            <h3>New Purchase</h3>
+            <div class="grid-3">
+              <input id="purchSupplier" placeholder="Supplier Name" />
+              <select id="purchProduct"></select>
+              <input id="purchQty" type="number" step="1" placeholder="Quantity" />
+              <button id="btnCreatePurchase" type="button">Record Purchase</button>
+            </div>
           </div>
-          <div id="receiptPreview" class="receipt-box">No sales recorded yet.</div>
-          <table style="margin-top:12px;">
-            <thead>
-              <tr><th>Receipt #</th><th>Customer</th><th>Total</th><th>Date</th></tr>
-            </thead>
-            <tbody id="tblSales"></tbody>
-          </table>
+          <div class="card">
+            <h3>Purchases</h3>
+            <table>
+              <thead><tr><th>ID</th><th>Supplier</th><th>Product</th><th>Qty</th><th>Total</th></tr></thead>
+              <tbody id="tblPurchases"></tbody>
+            </table>
+          </div>
         </section>
 
-        <!-- 9. SALE RETURN -->
+        <!-- PURCHASE RETURN -->
+        <section id="tab-purchase-return" class="panel">
+          <div class="card">
+            <h3>New Purchase Return</h3>
+            <div class="grid-3">
+              <select id="prPurchaseSelect"></select>
+              <input id="prQty" type="number" step="1" placeholder="Return Qty" />
+              <button id="btnAddPurchaseReturn" type="button">Record Return</button>
+            </div>
+          </div>
+          <div class="card">
+            <h3>Purchase Returns</h3>
+            <table>
+              <thead><tr><th>ID</th><th>Purchase ID</th><th>Qty</th><th>Date</th></tr></thead>
+              <tbody id="tblPurchaseReturns"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- EXPENSE -->
+        <section id="tab-expense" class="panel">
+          <div class="card">
+            <h3>Add Expense</h3>
+            <div class="grid-3">
+              <input id="expTitle" placeholder="Expense Title" />
+              <input id="expCategory" placeholder="Category (Rent, Utility...)" />
+              <input id="expAmount" type="number" step="0.01" placeholder="Amount" />
+              <button id="btnAddExpense" type="button">Save Expense</button>
+            </div>
+          </div>
+          <div class="card">
+            <h3>Expenses</h3>
+            <table>
+              <thead><tr><th>Title</th><th>Category</th><th>Amount</th><th>Date</th></tr></thead>
+              <tbody id="tblExpenses"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- SALE RETURN -->
         <section id="tab-sale-return" class="panel">
-          <h3 style="margin-top:0;">Sale Return</h3>
-          <div class="row">
-            <select id="srSaleSelect"></select>
-            <input id="srAmount" type="number" step="0.01" placeholder="Refund Amount" style="width:120px;" />
-            <button id="btnAddSaleReturn" type="button">Record Sale Return</button>
+          <div class="card">
+            <h3>New Sale Return</h3>
+            <div class="grid-3">
+              <select id="srSaleSelect"></select>
+              <input id="srAmount" type="number" step="0.01" placeholder="Refund Amount" />
+              <button id="btnAddSaleReturn" type="button">Record Sale Return</button>
+            </div>
           </div>
-          <table>
-            <thead>
-              <tr><th>ID</th><th>Receipt #</th><th>Refund</th><th>Date</th></tr>
-            </thead>
-            <tbody id="tblSaleReturns"></tbody>
-          </table>
+          <div class="card">
+            <h3>Sales &amp; Sale Returns</h3>
+            <table>
+              <thead><tr><th>Receipt</th><th>Customer</th><th>Total</th><th>Date</th></tr></thead>
+              <tbody id="tblSales"></tbody>
+            </table>
+            <h4 style="margin-top:18px;">Sale Returns</h4>
+            <table>
+              <thead><tr><th>ID</th><th>Receipt</th><th>Refund</th><th>Date</th></tr></thead>
+              <tbody id="tblSaleReturns"></tbody>
+            </table>
+          </div>
         </section>
 
-        <!-- 10. REPORT -->
+        <!-- RECEIPT -->
+        <section id="tab-receipt" class="panel">
+          <div class="card">
+            <h3>Thermal Receipt Preview</h3>
+            <div class="row" style="margin-bottom:12px;">
+              <select id="receiptSaleSelect"></select>
+              <button id="btnPrintNow" type="button">Print (Active Mode)</button>
+              <button id="btnPrintDriverNow" type="button" class="secondary">Print via Windows Driver</button>
+              <button id="btnPrintEscposNow" type="button" class="secondary">Print via ESC/POS</button>
+            </div>
+            <div id="receiptPreview" class="receipt-box">No sales recorded yet.</div>
+          </div>
+        </section>
+
+        <!-- REPORT -->
         <section id="tab-report" class="panel">
-          <h3 style="margin-top:0;">Report</h3>
-          <div id="reportSummary"></div>
+          <div class="card">
+            <h3>Business Summary Report</h3>
+            <div id="reportSummary"></div>
+          </div>
         </section>
 
-        <!-- 11. PRINTER (ESC/POS + THERMAL ELECTRON DRIVER) -->
+        <!-- PRINTER SETUP -->
         <section id="tab-printer" class="panel">
-          <h3 style="margin-top:0;">Thermal & ESC/POS Printer Setup</h3>
-
-          <div class="card-box">
-            <div class="row">
-              <label><strong>Default Print Mode:</strong>
-                <select id="prtMode">
-                  <option value="escpos">ESC/POS Raw Printer (Recommended)</option>
-                  <option value="driver">Normal / Thermal Windows Driver (Electron)</option>
+          <div class="card">
+            <h3>Thermal Printer Configuration (58mm / 80mm)</h3>
+            <div class="grid-3">
+              <div>
+                <label class="muted">Print Mode</label>
+                <select id="prtMode" style="width:100%;margin-top:4px;">
+                  <option value="escpos">Direct ESC/POS (Raw Thermal)</option>
+                  <option value="driver">Windows Printer Driver (Electron)</option>
                 </select>
-              </label>
-
-              <label><strong>Paper Width:</strong>
-                <select id="prtPaperWidth">
-                  <option value="80mm">80mm (48 chars)</option>
-                  <option value="58mm">58mm (32 chars)</option>
+              </div>
+              <div>
+                <label class="muted">Paper Width</label>
+                <select id="prtPaperWidth" style="width:100%;margin-top:4px;">
+                  <option value="80mm">80mm Thermal Roll</option>
+                  <option value="58mm">58mm Thermal Roll</option>
                 </select>
-              </label>
-
-              <label><input id="prtAutoPrint" type="checkbox" /> Auto-print on Generate Bill</label>
+              </div>
+              <div>
+                <label class="muted">Auto-Print on Generate Bill</label>
+                <div style="margin-top:8px;">
+                  <input id="prtAutoPrint" type="checkbox" checked />
+                  <label for="prtAutoPrint">Print automatically</label>
+                </div>
+              </div>
             </div>
-          </div>
 
-          <div class="card-box">
-            <strong>1. ESC/POS Raw Settings (USB Shared Printer or LAN IP Printer)</strong>
-            <div class="row" style="margin-top:8px;">
-              <select id="prtEscposType">
-                <option value="share">Windows Shared Thermal Printer (USB/Bluetooth COM)</option>
-                <option value="network">LAN / Wi-Fi ESC/POS Printer (IP:9100)</option>
-              </select>
-              <input id="prtEscposShare" type="text" placeholder="e.g. \\localhost\POS80" style="width:230px;" />
-              <input id="prtEscposIp" type="text" placeholder="Printer IP (e.g. 192.168.1.100)" style="width:190px;" />
-              <input id="prtEscposPort" type="number" placeholder="9100" style="width:90px;" />
-              <label><input id="prtCutPaper" type="checkbox" /> Auto Cut</label>
+            <div class="card" style="margin-top:14px;background:#f8fafc;">
+              <h4 style="margin:0 0 10px;">Direct ESC/POS Settings (Share / USB Printer Port or LAN IP)</h4>
+              <div class="grid-3">
+                <div>
+                  <label class="muted">Connection Type</label>
+                  <select id="prtEscposType" style="width:100%;margin-top:4px;">
+                    <option value="share">Windows Printer Share / Port (e.g. \\localhost\POS80)</option>
+                    <option value="network">Network Thermal Printer (TCP RAW 9100)</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="muted">Windows Share / Port Path</label>
+                  <input id="prtEscposShare" placeholder="\\localhost\POS80" style="width:100%;margin-top:4px;" />
+                </div>
+                <div>
+                  <label class="muted">Network Printer IP &amp; Port</label>
+                  <div class="row" style="margin-top:4px;">
+                    <input id="prtEscposIp" placeholder="192.168.1.100" style="flex:1;min-width:120px;" />
+                    <input id="prtEscposPort" type="number" value="9100" style="width:82px;" />
+                  </div>
+                </div>
+              </div>
+              <div style="margin-top:10px;">
+                <input id="prtCutPaper" type="checkbox" checked />
+                <label for="prtCutPaper">Send ESC/POS paper cut command after receipt</label>
+              </div>
             </div>
-            <div style="font-size:12px;color:#475569;">
-              Tip for USB ESC/POS: In Windows <em>Printers &amp; Scanners → Printer Properties → Sharing</em>, enable <strong>Share this printer</strong> as <code>POS80</code>, then use <code>\\localhost\POS80</code>.
-            </div>
-          </div>
 
-          <div class="card-box">
-            <strong>2. Normal / Thermal Windows Driver Settings (Electron Print)</strong>
-            <div class="row" style="margin-top:8px;">
-              <select id="prtDriverDevice" style="min-width:250px;">
-                <option value="">System Default / Show Dialog</option>
-              </select>
-              <button id="btnRefreshPrinters" type="button" class="secondary">Refresh Printers</button>
-              <label><input id="prtSilentDriver" type="checkbox" /> Silent Print (Skip Windows Dialog)</label>
+            <div class="card" style="margin-top:14px;background:#f8fafc;">
+              <h4 style="margin:0 0 10px;">Windows Driver Settings</h4>
+              <div class="grid-3">
+                <div>
+                  <label class="muted">Installed Windows Printer</label>
+                  <div class="row" style="margin-top:4px;">
+                    <select id="prtDriverDevice" style="flex:1;"></select>
+                    <button id="btnRefreshPrinters" type="button" class="secondary">Refresh</button>
+                  </div>
+                </div>
+                <div>
+                  <label class="muted">Silent Driver Printing</label>
+                  <div style="margin-top:8px;">
+                    <input id="prtSilentDriver" type="checkbox" />
+                    <label for="prtSilentDriver">Skip print dialog (silent print)</label>
+                  </div>
+                </div>
+              </div>
             </div>
-          </div>
 
-          <div class="row">
-            <button id="btnSavePrinter" type="button" class="success">Save Printer Settings</button>
-            <button id="btnTestEscpos" type="button" class="warn">Test ESC/POS Print</button>
-            <button id="btnTestDriver" type="button" class="secondary">Test Thermal Driver Print</button>
+            <div class="row" style="margin-top:14px;">
+              <button id="btnSavePrinter" type="button">Save Printer Settings</button>
+              <button id="btnTestEscpos" type="button" class="secondary">Test ESC/POS Print</button>
+              <button id="btnTestDriver" type="button" class="secondary">Test Driver Print</button>
+            </div>
+            <div id="printerStatusMsg" class="muted" style="margin-top:8px;"></div>
           </div>
-          <div id="printerStatusMsg" style="font-size:13px;color:#1d4ed8;margin-top:6px;"></div>
         </section>
 
-        <!-- 12. SETUP (RECEIPT HEADER & GST DETAILS) -->
+        <!-- SETUP -->
         <section id="tab-setup" class="panel">
-          <h3 style="margin-top:0;">Company, Receipt Header & Cloud Setup</h3>
-          <div class="row">
-            <input id="compName" type="text" placeholder="Store Name (e.g. UDUPI GARDEN)" style="width:220px;" />
-            <input id="compTagline" type="text" placeholder="Sub-header (e.g. PURE VEG)" style="width:180px;" />
-            <input id="compPhone" type="text" placeholder="Mobile (e.g. 9526231291)" style="width:170px;" />
-            <input id="compGstin" type="text" placeholder="GSTIN (e.g. 32CCWPB8080M1Z2)" style="width:210px;" />
-          </div>
-          <div class="row">
-            <input id="compAddress" type="text" placeholder="Address (e.g. ADKATHBAIL KASARAGOD)" style="flex:1;" />
-            <input id="compCashier" type="text" placeholder="Cashier Name (e.g. udupi garden)" style="width:180px;" />
-            <label>GST %: <input id="compGstRate" type="number" step="0.01" value="5" style="width:75px;" /></label>
-            <input id="compTax" type="text" placeholder="Client ID" style="width:150px;" />
-          </div>
-          <div class="row">
-            <input id="cloudEndpoint" type="text" placeholder="Supabase REST Endpoint" style="flex:1;" />
-            <input id="cloudApiKey" type="text" placeholder="Supabase Anon Key" style="flex:1;" />
-            <button id="btnSaveCompany" type="button" class="success">Save Setup</button>
+          <div class="card">
+            <h3>Company &amp; Receipt Header Setup</h3>
+            <div class="grid-3">
+              <div>
+                <label class="muted">Store / Restaurant Name</label>
+                <input id="compName" placeholder="e.g. UDUPI GARDEN" style="width:100%;margin-top:4px;" />
+              </div>
+              <div>
+                <label class="muted">Tagline / Sub-heading</label>
+                <input id="compTagline" placeholder="e.g. VEG RESTAURANT" style="width:100%;margin-top:4px;" />
+              </div>
+              <div>
+                <label class="muted">Mobile Number</label>
+                <input id="compPhone" placeholder="e.g. 9448169086" style="width:100%;margin-top:4px;" />
+              </div>
+              <div>
+                <label class="muted">GSTIN</label>
+                <input id="compGstin" placeholder="e.g. 29AAKFU0123A1Z5" style="width:100%;margin-top:4px;" />
+              </div>
+              <div>
+                <label class="muted">Cashier Name</label>
+                <input id="compCashier" placeholder="e.g. udupi garden" style="width:100%;margin-top:4px;" />
+              </div>
+              <div>
+                <label class="muted">GST Tax Rate (%)</label>
+                <input id="compGstRate" type="number" step="0.5" value="5" style="width:100%;margin-top:4px;" />
+              </div>
+              <div>
+                <label class="muted">Client ID (Bound to Login)</label>
+                <input id="compTax" placeholder="Client ID" readonly style="width:100%;margin-top:4px;background:#f1f5f9;" />
+              </div>
+
+              <!-- Hidden Project URL & Anon Key (not shown to client) -->
+              <div class="hidden-cloud-config" aria-hidden="true">
+                <label class="muted" for="cloudEndpoint">Project URL</label>
+                <input id="cloudEndpoint" placeholder="Project URL" tabindex="-1" style="width:100%;margin-top:4px;" />
+              </div>
+              <div class="hidden-cloud-config" aria-hidden="true">
+                <label class="muted" for="cloudApiKey">Anon Key</label>
+                <input id="cloudApiKey" type="password" placeholder="Anon Key" tabindex="-1" style="width:100%;margin-top:4px;" />
+              </div>
+            </div>
+
+            <div style="margin-top:10px;">
+              <label class="muted">Address</label>
+              <input id="compAddress" placeholder="Store Address" style="width:100%;margin-top:4px;" />
+            </div>
+            <button id="btnSaveCompany" type="button" style="margin-top:12px;">Save Setup</button>
           </div>
         </section>
-      </div>
+      </main>
     </div>
   </div>
 
