@@ -47,8 +47,8 @@
     .panel { display: none; background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; padding: 14px; }
     .panel.active { display: block; }
 
-    .split { display: grid; grid-template-columns: 1.35fr 1fr; gap: 16px; align-items: start; }
-    .table-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 12px; margin-top: 12px; }
+    .split { display: grid; grid-template-columns: 1.3fr 1fr; gap: 16px; align-items: start; }
+    .table-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(155px, 1fr)); gap: 12px; margin-top: 12px; }
     .table-card { border-radius: 8px; padding: 12px; cursor: pointer; border: 2px solid transparent; }
     .table-card.empty { background: #f0fdf4; border-color: #86efac; }
     .table-card.active { background: #fff7ed; border-color: #fdba74; }
@@ -73,13 +73,14 @@
     th { background: #f8fafc; }
 
     .receipt-box {
-      white-space: pre-wrap; background: #f8fafc; border: 1px dashed #94a3b8;
-      padding: 10px; border-radius: 6px; font-family: Consolas, monospace; font-size: 12px;
-      max-height: 240px; overflow-y: auto;
+      white-space: pre; overflow-x: auto; background: #f8fafc; border: 1px dashed #94a3b8;
+      padding: 12px; border-radius: 6px; font-family: "Consolas", "Courier New", monospace; font-size: 12px;
+      max-height: 360px; overflow-y: auto; line-height: 1.3;
     }
     .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(145px, 1fr)); gap: 10px; margin-top: 10px; }
     .tile { background: #1d4ed8; color: #fff; padding: 12px; border-radius: 8px; cursor: pointer; }
     .tile:hover { background: #1e40af; }
+    .card-box { border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; margin-bottom: 12px; background: #f8fafc; }
   </style>
 </head>
 <body>
@@ -154,11 +155,11 @@
             <div style="border:1px solid #e5e7eb;border-radius:8px;padding:12px;background:#fafafa;">
               <h3 style="margin:0 0 10px;">Billing Box — <span id="activeTargetLabel">Takeaway</span></h3>
               <div class="row">
-                <input id="billCustomerName" type="text" placeholder="Customer Name" value="Walk-in Customer" style="flex:1;" />
+                <input id="billCustomerName" type="text" placeholder="Customer Name" value="v" style="flex:1;" />
                 <select id="billPaymentMethod">
-                  <option value="Cash">Cash</option>
-                  <option value="UPI">UPI</option>
-                  <option value="Card">Card</option>
+                  <option value="Cash">Cash Payment</option>
+                  <option value="UPI">UPI Payment</option>
+                  <option value="Card">Card Payment</option>
                   <option value="Credit">Credit</option>
                 </select>
               </div>
@@ -176,14 +177,14 @@
               </table>
 
               <div class="row" style="margin-top:10px;justify-content:space-between;">
-                <label>Discount: <input id="billDiscount" type="number" min="0" step="0.01" value="0" style="width:95px;" /></label>
+                <label>Discount: <input id="billDiscount" type="number" min="0" step="0.01" value="0" style="width:90px;" /></label>
                 <strong id="billingBoxTotal">Total: 0.00</strong>
               </div>
 
               <div class="row">
                 <button id="btnAddMoreKot" type="button" class="warn">Add More (KOT)</button>
                 <button id="btnGenerateBill" type="button" class="success">Generate Bill & Charge</button>
-                <button id="btnPrintFromBox" type="button" class="secondary">Print</button>
+                <button id="btnPrintFromBox" type="button" class="secondary">Print Bill</button>
               </div>
 
               <div id="latestBillPreview" class="receipt-box">Touch a table or add items to generate a bill.</div>
@@ -291,7 +292,9 @@
           <h3 style="margin-top:0;">Receipt</h3>
           <div class="row">
             <select id="receiptSaleSelect"></select>
-            <button id="btnPrintNow" type="button">Print Receipt</button>
+            <button id="btnPrintNow" type="button">Print Selected</button>
+            <button id="btnPrintDriverNow" type="button" class="secondary">Print via Windows Driver</button>
+            <button id="btnPrintEscposNow" type="button" class="warn">Print via ESC/POS</button>
           </div>
           <div id="receiptPreview" class="receipt-box">No sales recorded yet.</div>
           <table style="margin-top:12px;">
@@ -324,26 +327,85 @@
           <div id="reportSummary"></div>
         </section>
 
-        <!-- 11. PRINTER -->
+        <!-- 11. PRINTER (ESC/POS + THERMAL ELECTRON DRIVER) -->
         <section id="tab-printer" class="panel">
-          <h3 style="margin-top:0;">Printer</h3>
-          <p>Uses Windows / connected printer via Electron print dialog.</p>
-          <button id="btnTestPrint" type="button">Test Print</button>
+          <h3 style="margin-top:0;">Thermal & ESC/POS Printer Setup</h3>
+
+          <div class="card-box">
+            <div class="row">
+              <label><strong>Default Print Mode:</strong>
+                <select id="prtMode">
+                  <option value="escpos">ESC/POS Raw Printer (Recommended)</option>
+                  <option value="driver">Normal / Thermal Windows Driver (Electron)</option>
+                </select>
+              </label>
+
+              <label><strong>Paper Width:</strong>
+                <select id="prtPaperWidth">
+                  <option value="80mm">80mm (48 chars)</option>
+                  <option value="58mm">58mm (32 chars)</option>
+                </select>
+              </label>
+
+              <label><input id="prtAutoPrint" type="checkbox" /> Auto-print on Generate Bill</label>
+            </div>
+          </div>
+
+          <div class="card-box">
+            <strong>1. ESC/POS Raw Settings (USB Shared Printer or LAN IP Printer)</strong>
+            <div class="row" style="margin-top:8px;">
+              <select id="prtEscposType">
+                <option value="share">Windows Shared Thermal Printer (USB/Bluetooth COM)</option>
+                <option value="network">LAN / Wi-Fi ESC/POS Printer (IP:9100)</option>
+              </select>
+              <input id="prtEscposShare" type="text" placeholder="e.g. \\localhost\POS80" style="width:230px;" />
+              <input id="prtEscposIp" type="text" placeholder="Printer IP (e.g. 192.168.1.100)" style="width:190px;" />
+              <input id="prtEscposPort" type="number" placeholder="9100" style="width:90px;" />
+              <label><input id="prtCutPaper" type="checkbox" /> Auto Cut</label>
+            </div>
+            <div style="font-size:12px;color:#475569;">
+              Tip for USB ESC/POS: In Windows <em>Printers &amp; Scanners → Printer Properties → Sharing</em>, enable <strong>Share this printer</strong> as <code>POS80</code>, then use <code>\\localhost\POS80</code>.
+            </div>
+          </div>
+
+          <div class="card-box">
+            <strong>2. Normal / Thermal Windows Driver Settings (Electron Print)</strong>
+            <div class="row" style="margin-top:8px;">
+              <select id="prtDriverDevice" style="min-width:250px;">
+                <option value="">System Default / Show Dialog</option>
+              </select>
+              <button id="btnRefreshPrinters" type="button" class="secondary">Refresh Printers</button>
+              <label><input id="prtSilentDriver" type="checkbox" /> Silent Print (Skip Windows Dialog)</label>
+            </div>
+          </div>
+
+          <div class="row">
+            <button id="btnSavePrinter" type="button" class="success">Save Printer Settings</button>
+            <button id="btnTestEscpos" type="button" class="warn">Test ESC/POS Print</button>
+            <button id="btnTestDriver" type="button" class="secondary">Test Thermal Driver Print</button>
+          </div>
+          <div id="printerStatusMsg" style="font-size:13px;color:#1d4ed8;margin-top:6px;"></div>
         </section>
 
-        <!-- 12. SETUP -->
+        <!-- 12. SETUP (RECEIPT HEADER & GST DETAILS) -->
         <section id="tab-setup" class="panel">
-          <h3 style="margin-top:0;">Company & Cloud Setup</h3>
+          <h3 style="margin-top:0;">Company, Receipt Header & Cloud Setup</h3>
           <div class="row">
-            <input id="compName" type="text" placeholder="Company Name" />
-            <input id="compPhone" type="text" placeholder="Phone" />
-            <input id="compTax" type="text" placeholder="Client ID / Tax ID" />
-            <input id="compAddress" type="text" placeholder="Address" />
+            <input id="compName" type="text" placeholder="Store Name (e.g. UDUPI GARDEN)" style="width:220px;" />
+            <input id="compTagline" type="text" placeholder="Sub-header (e.g. PURE VEG)" style="width:180px;" />
+            <input id="compPhone" type="text" placeholder="Mobile (e.g. 9526231291)" style="width:170px;" />
+            <input id="compGstin" type="text" placeholder="GSTIN (e.g. 32CCWPB8080M1Z2)" style="width:210px;" />
+          </div>
+          <div class="row">
+            <input id="compAddress" type="text" placeholder="Address (e.g. ADKATHBAIL KASARAGOD)" style="flex:1;" />
+            <input id="compCashier" type="text" placeholder="Cashier Name (e.g. udupi garden)" style="width:180px;" />
+            <label>GST %: <input id="compGstRate" type="number" step="0.01" value="5" style="width:75px;" /></label>
+            <input id="compTax" type="text" placeholder="Client ID" style="width:150px;" />
           </div>
           <div class="row">
             <input id="cloudEndpoint" type="text" placeholder="Supabase REST Endpoint" style="flex:1;" />
             <input id="cloudApiKey" type="text" placeholder="Supabase Anon Key" style="flex:1;" />
-            <button id="btnSaveCompany" type="button">Save Setup</button>
+            <button id="btnSaveCompany" type="button" class="success">Save Setup</button>
           </div>
         </section>
       </div>
