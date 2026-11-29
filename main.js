@@ -44,11 +44,11 @@ const defaultState = {
     cloudApiKey: DEFAULT_SUPABASE_ANON_KEY
   },
   printer: {
-    mode: "escpos", // "escpos" | "driver"
-    paperWidth: "80mm", // "80mm" | "58mm"
+    mode: "escpos",
+    paperWidth: "80mm",
     driverDeviceName: "",
     silentDriver: false,
-    escposTargetType: "share", // "share" | "network"
+    escposTargetType: "share",
     escposSharePath: "\\\\localhost\\POS80",
     escposIp: "192.168.1.100",
     escposPort: 9100,
@@ -123,6 +123,17 @@ function getHeaders(apiKey, includePrefer = false) {
   return headers;
 }
 
+function parseJsonArray(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === "string" && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    } catch (_) {}
+  }
+  return [];
+}
+
 function mapQueueItemToSupabase(item, clientId) {
   const entity = (item.entity || "").toLowerCase();
   const p = item.payload || {};
@@ -150,13 +161,14 @@ function mapQueueItemToSupabase(item, clientId) {
     };
   }
 
-  if (entity === "sale") {
+  if (entity === "sale" || entity === "bill" || entity === "receipt") {
     const syncId = p.sync_id || p.id || `sale-${crypto.randomUUID().slice(0, 8)}`;
     const subtotal = Number(p.subtotal ?? p.total ?? 0);
     const discount = Number(p.discount ?? 0);
     const finalTotal = Number(p.final_total ?? p.total ?? Math.max(0, subtotal - discount));
     const method = p.payment_method || "Cash";
     const isCredit = method.toLowerCase() === "credit";
+    const itemsList = Array.isArray(p.items) ? p.items : parseJsonArray(p.items_json);
     return {
       table: "bills",
       onConflict: "sync_id",
@@ -171,6 +183,7 @@ function mapQueueItemToSupabase(item, clientId) {
         paid_amount: Number(p.paid_amount ?? (isCredit ? 0 : finalTotal)),
         credit_due: Number(p.credit_due ?? (isCredit ? finalTotal : 0)),
         payment_method: method,
+        items_json: JSON.stringify(itemsList),
         created_at: p.created_at || p.date || nowIso,
         status: p.status || "COMPLETED",
         bill_text: p.bill_text || p.billText || ""
@@ -208,23 +221,6 @@ function mapQueueItemToSupabase(item, clientId) {
         items_json: typeof p.items_json === "string" ? p.items_json : JSON.stringify(p.items || []),
         created_at: p.created_at || nowIso,
         updated_at: nowIso
-      }
-    };
-  }
-
-  if (entity === "expense") {
-    const syncId = p.sync_id || p.id || `exp-${crypto.randomUUID().slice(0, 8)}`;
-    return {
-      table: "expenses",
-      onConflict: "sync_id",
-      row: {
-        client_id: clientId,
-        id: p.id || syncId,
-        sync_id: syncId,
-        title: p.title || "",
-        category: p.category || "General",
-        amount: Number(p.amount ?? 0),
-        created_at: p.created_at || p.date || nowIso
       }
     };
   }
@@ -330,9 +326,9 @@ async function syncNowWithSupabase() {
   let pulledTables = 0;
   let pulledKots = 0;
   let pulledBills = 0;
-  let pulledExpenses = 0;
 
   try {
+    // 1. Pull products
     const prodRes = await fetch(`${restBase}/products?client_id=eq.${encodedClientId}&select=*`, {
       method: "GET",
       headers: getHeaders(apiKey, false)
@@ -366,6 +362,7 @@ async function syncNowWithSupabase() {
       }
     }
 
+    // 2. Pull tables
     const tblRes = await fetch(`${restBase}/tables?client_id=eq.${encodedClientId}&select=*`, {
       method: "GET",
       headers: getHeaders(apiKey, false)
@@ -392,6 +389,7 @@ async function syncNowWithSupabase() {
       }
     }
 
+    // 3. Pull KOTs
     const kotRes = await fetch(`${restBase}/kots?client_id=eq.${encodedClientId}&select=*`, {
       method: "GET",
       headers: getHeaders(apiKey, false)
@@ -403,13 +401,7 @@ async function syncNowWithSupabase() {
         for (const rk of remoteKots) {
           const syncId = (rk.sync_id || rk.id || "").trim();
           if (!syncId) continue;
-          let items = [];
-          if (typeof rk.items_json === "string" && rk.items_json.trim()) {
-            try {
-              const parsed = JSON.parse(rk.items_json);
-              if (Array.isArray(parsed)) items = parsed;
-            } catch (_) {}
-          }
+          const items = parseJsonArray(rk.items_json ?? rk.items);
           const idx = localKots.findIndex((lk) => lk.sync_id === syncId);
           const mergedKot = {
             sync_id: syncId,
@@ -427,6 +419,7 @@ async function syncNowWithSupabase() {
       }
     }
 
+    // 4. Pull bills & receipts into sales
     const billRes = await fetch(`${restBase}/bills?client_id=eq.${encodedClientId}&select=*`, {
       method: "GET",
       headers: getHeaders(apiKey, false)
@@ -440,52 +433,54 @@ async function syncNowWithSupabase() {
           if (!syncId) continue;
           const idx = localSales.findIndex((ls) => ls.sync_id === syncId || ls.id === syncId);
           const totalVal = Number(rb.final_total ?? rb.total_amount ?? 0);
+          const rawItems = parseJsonArray(rb.items_json ?? rb.items);
+          const normalizedItems = rawItems.map((it) => ({
+            productId: it.productId ?? it.product_id ?? null,
+            name: it.name ?? it.product_name ?? it.productName ?? "Item",
+            price: Number(it.price ?? it.rate ?? it.unitPrice ?? 0),
+            qty: Number(it.qty ?? it.quantity ?? 1)
+          }));
+
+          const totalQty =
+            normalizedItems.length > 0
+              ? normalizedItems.reduce((sum, it) => sum + Number(it.qty || 0), 0)
+              : idx >= 0
+              ? localSales[idx].qty
+              : 1;
+
+          const productSummary =
+            normalizedItems.length > 0
+              ? normalizedItems.map((it) => `${it.name} x${it.qty}`).join(", ")
+              : idx >= 0
+              ? localSales[idx].productName
+              : "Synced Bill";
+
           const mergedSale = {
             id: idx >= 0 ? localSales[idx].id : rb.id || syncId,
             sync_id: syncId,
-            receiptNo: idx >= 0 ? localSales[idx].receiptNo : `RCPT-${syncId.slice(0, 8)}`,
+            receiptNo:
+              rb.receipt_no ||
+              rb.receiptNo ||
+              (idx >= 0 ? localSales[idx].receiptNo : `RCPT-${syncId.slice(0, 8)}`),
             customerId: null,
             customerName: rb.customer_name || "Walk-in Customer",
-            productName: idx >= 0 ? localSales[idx].productName : "Synced Bill",
-            qty: idx >= 0 ? localSales[idx].qty : 1,
+            productName: productSummary,
+            items: normalizedItems.length > 0 ? normalizedItems : idx >= 0 ? localSales[idx].items : null,
+            qty: totalQty,
             unitPrice: idx >= 0 ? localSales[idx].unitPrice : totalVal,
+            subtotal: Number(rb.subtotal ?? totalVal),
+            discount: Number(rb.discount ?? 0),
             total: totalVal,
+            payment_method: rb.payment_method || (idx >= 0 ? localSales[idx].payment_method : "Cash"),
             date: String(rb.created_at || new Date().toISOString()).slice(0, 10),
             billText: rb.bill_text || (idx >= 0 ? localSales[idx].billText : "")
           };
+
           if (idx >= 0) localSales[idx] = mergedSale;
           else localSales.push(mergedSale);
           pulledBills++;
         }
         state = saveAppState({ ...state, sales: localSales });
-      }
-    }
-
-    const expRes = await fetch(`${restBase}/expenses?client_id=eq.${encodedClientId}&select=*`, {
-      method: "GET",
-      headers: getHeaders(apiKey, false)
-    });
-    if (expRes.ok) {
-      const remoteExpenses = await expRes.json();
-      if (Array.isArray(remoteExpenses)) {
-        const localExpenses = [...state.expenses];
-        for (const re of remoteExpenses) {
-          const syncId = (re.sync_id || re.id || "").trim();
-          if (!syncId) continue;
-          const idx = localExpenses.findIndex((le) => le.sync_id === syncId || le.id === syncId);
-          const mergedExp = {
-            id: idx >= 0 ? localExpenses[idx].id : re.id || syncId,
-            sync_id: syncId,
-            title: re.title || "Expense",
-            category: re.category || "General",
-            amount: Number(re.amount ?? 0),
-            date: String(re.created_at || new Date().toISOString()).slice(0, 10)
-          };
-          if (idx >= 0) localExpenses[idx] = mergedExp;
-          else localExpenses.push(mergedExp);
-          pulledExpenses++;
-        }
-        state = saveAppState({ ...state, expenses: localExpenses });
       }
     }
   } catch (err) {
@@ -497,11 +492,10 @@ async function syncNowWithSupabase() {
 
   return {
     ok: true,
-    message: `Synced (pushed ${pushedCount}; pulled ${pulledProducts} products, ${pulledTables} tables, ${pulledKots} KOTs, ${pulledBills} bills, ${pulledExpenses} expenses; pending ${state.syncQueue.length})`
+    message: `Synced (pushed ${pushedCount}; pulled ${pulledProducts} products, ${pulledTables} tables, ${pulledKots} KOTs, ${pulledBills} bills; pending ${state.syncQueue.length})`
   };
 }
 
-// --- RAW ESC/POS BUILDER & SENDER ---
 function buildEscPosBuffer(receiptData, state) {
   const ESC = 0x1b;
   const GS = 0x1d;
@@ -515,16 +509,12 @@ function buildEscPosBuffer(receiptData, state) {
   const width = is58 ? 32 : 48;
   const eqLine = "=".repeat(width);
 
-  // Initialize printer
   pushBytes(ESC, 0x40);
-
-  // Center + Bold + Double Height/Width for Store Name
   pushBytes(ESC, 0x61, 0x01);
   pushBytes(ESC, 0x45, 0x01);
   pushBytes(GS, 0x21, 0x11);
   pushText((company.name || "TECHBAY STORE").toUpperCase());
 
-  // Normal size, centered tagline / address / phone / GSTIN
   pushBytes(GS, 0x21, 0x00);
   if (company.tagline) pushText(company.tagline.toUpperCase());
   pushBytes(ESC, 0x45, 0x00);
@@ -532,11 +522,9 @@ function buildEscPosBuffer(receiptData, state) {
   if (company.phone) pushText(`MOB.${company.phone}`);
   if (company.gstin) pushText(`GSTIN:${company.gstin.toUpperCase()}`);
 
-  // Left align body
   pushBytes(ESC, 0x61, 0x00);
   pushText(receiptData.plainTextBody || receiptData.billText || "");
 
-  // Bold TOTAL line
   pushBytes(ESC, 0x45, 0x01);
   pushBytes(GS, 0x21, 0x01);
   pushText(receiptData.totalBanner || "");
@@ -547,7 +535,6 @@ function buildEscPosBuffer(receiptData, state) {
   pushText(receiptData.paymentBanner || "");
   pushText(eqLine);
 
-  // Center footer
   pushBytes(ESC, 0x61, 0x01);
   pushBytes(ESC, 0x45, 0x01);
   pushText("THANK YOU VISIT AGAIN");
