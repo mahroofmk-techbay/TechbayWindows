@@ -6,5 +6,6 @@ contextBridge.exposeInMainWorld("posApi", {
   authorizeClient: (creds) => ipcRenderer.invoke("pos:authorize-client", creds),
   logoutClient: () => ipcRenderer.invoke("pos:logout-client"),
   syncNow: () => ipcRenderer.invoke("pos:sync-now"),
-  printReceipt: () => ipcRenderer.invoke("pos:print-receipt")
+  getPrinters: () => ipcRenderer.invoke("pos:get-printers"),
+  printReceipt: (payload) => ipcRenderer.invoke("pos:print-receipt", payload)
 });
