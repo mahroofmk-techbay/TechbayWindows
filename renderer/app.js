@@ -4,6 +4,7 @@ let draftLines = [];
 let latestReceiptPayload = null;
 
 const SYNCED_ENTITIES = new Set(["product", "sale", "bill", "receipt", "table", "kot"]);
+const BILL_LOCK_THRESHOLD = 5;
 
 function showNotice(msg) {
   const el = document.getElementById("topNotice");
@@ -27,7 +28,7 @@ function enqueueSync(entity, payload) {
 }
 
 async function persist() {
-  await window.posApi.saveAll(state);
+  state = await window.posApi.saveAll(state);
   renderAll();
 }
 
@@ -35,6 +36,19 @@ async function reloadAndRefreshAll() {
   state = await window.posApi.getAll();
   await populatePrinterDropdown();
   renderAll();
+}
+
+function applyLockScreenVisibility() {
+  const overlay = document.getElementById("appLockOverlay");
+  const reasonEl = document.getElementById("appLockReason");
+  if (!overlay) return;
+
+  const isLocked = Boolean(state && state.appLock && state.appLock.locked);
+  overlay.classList.toggle("active", isLocked);
+  if (isLocked && reasonEl) {
+    reasonEl.textContent =
+      state.appLock.reason || "Application locked. Enter unlock code to continue.";
+  }
 }
 
 function showTab(tabId) {
@@ -62,7 +76,7 @@ function applyAuthVisibility() {
   }
 }
 
-// --- RECEIPT FORMATTER (80mm / 58mm GST LAYOUT) ---
+// --- RECEIPT FORMATTER (80mm / 58mm GST LAYOUT WITH 4 TRAILING BLANK LINES) ---
 function padRight(str, len) {
   const s = String(str || "");
   return s.length >= len ? s.slice(0, len) : s + " ".repeat(len - s.length);
@@ -221,7 +235,11 @@ function buildFormattedReceipt({
     eq,
     paymentBanner,
     eq,
-    centerText("THANK YOU VISIT AGAIN", width)
+    centerText("THANK YOU VISIT AGAIN", width),
+    "",
+    "",
+    "",
+    ""
   ].join("\n");
 
   return {
@@ -424,9 +442,11 @@ function renderReport() {
   const openKots = (state.kots || []).filter((k) => k.status === "ACTIVE").length;
   const netSales = salesSum - srSum;
   const netAfterCosts = netSales - purchSum - expSum;
+  const billsInCycle = Number(state.appLock?.billsGeneratedCount || 0);
 
   reportSummary.innerHTML = `
     <p><strong>Total Bills / Receipts:</strong> ${state.sales.length}</p>
+    <p><strong>Bills Since Last Unlock (Locks at ${BILL_LOCK_THRESHOLD}):</strong> ${billsInCycle} / ${BILL_LOCK_THRESHOLD}</p>
     <p><strong>Gross Sales:</strong> ${salesSum.toFixed(2)}</p>
     <p><strong>Sale Returns:</strong> ${srSum.toFixed(2)}</p>
     <p><strong>Net Sales:</strong> ${netSales.toFixed(2)}</p>
@@ -456,6 +476,7 @@ async function populatePrinterDropdown() {
 function renderAll() {
   if (!state) return;
   applyAuthVisibility();
+  applyLockScreenVisibility();
 
   compName.value = state.company.name || "";
   compTagline.value = state.company.tagline || "";
@@ -579,6 +600,19 @@ async function triggerPrint(receiptObj, forceMode = null) {
   return res;
 }
 
+btnUnlockApp.addEventListener("click", async () => {
+  const code = unlockCodeInput.value;
+  const res = await window.posApi.unlockApp(code);
+  if (!res.ok) {
+    appLockStatus.textContent = res.message || "Invalid unlock code.";
+    return;
+  }
+  unlockCodeInput.value = "";
+  appLockStatus.textContent = "";
+  await reloadAndRefreshAll();
+  showNotice("App unlocked");
+});
+
 document.querySelectorAll(".nav-btn").forEach((btn) =>
   btn.addEventListener("click", () => showTab(btn.dataset.tab))
 );
@@ -681,6 +715,10 @@ btnAddMoreKot.addEventListener("click", async () => {
 });
 
 btnGenerateBill.addEventListener("click", async () => {
+  if (state && state.appLock && state.appLock.locked) {
+    applyLockScreenVisibility();
+    return;
+  }
   if (!draftLines.length) {
     showNotice("Add items to generate a bill");
     return;
@@ -739,6 +777,18 @@ btnGenerateBill.addEventListener("click", async () => {
   deductSoldStock(billedLines);
   state.sales.push(sale);
   enqueueSync("sale", sale);
+
+  const prevCount = Number(state.appLock?.billsGeneratedCount || 0);
+  const nextCount = prevCount + 1;
+  const billDates = Array.isArray(state.appLock?.billDates) ? [...state.appLock.billDates] : [];
+  if (!billDates.includes(isoDate)) {
+    billDates.push(isoDate);
+  }
+  state.appLock = {
+    ...state.appLock,
+    billsGeneratedCount: nextCount,
+    billDates
+  };
 
   if (selectedTable) {
     if (selectedTable.active_kot_sync_id) {
@@ -1004,7 +1054,7 @@ btnSyncCloud.addEventListener("click", async () => {
 
 (async function init() {
   await reloadAndRefreshAll();
-  if (state && state.auth && state.auth.authorized && state.auth.clientId) {
+  if (state && state.auth && state.auth.authorized && state.auth.clientId && !(state.appLock && state.appLock.locked)) {
     syncStatus.textContent = "Syncing...";
     const res = await window.posApi.syncNow();
     syncStatus.textContent = res.message;
