@@ -95,6 +95,18 @@ function evaluateAppLock(rawLock, now = new Date()) {
     unlockedAnnualKeys: Array.isArray(rawLock?.unlockedAnnualKeys) ? [...rawLock.unlockedAnnualKeys] : []
   };
 
+  if (lock.locked === false && Number(lock.billsGeneratedCount || 0) < BILL_LOCK_THRESHOLD) {
+    const todayMmDd = `${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const annualKey = `${now.getFullYear()}-${todayMmDd}`;
+    if (lock.unlockedAnnualKeys.includes(annualKey)) {
+      return {
+        ...lock,
+        locked: false,
+        reason: ""
+      };
+    }
+  }
+
   const count = Number(lock.billsGeneratedCount || 0);
   if (count >= BILL_LOCK_THRESHOLD) {
     return {
@@ -125,7 +137,11 @@ function evaluateAppLock(rawLock, now = new Date()) {
     };
   }
 
-  return lock;
+  return {
+    ...lock,
+    locked: Boolean(lock.locked),
+    reason: lock.locked ? lock.reason || "Application locked." : ""
+  };
 }
 
 function getAppState() {
@@ -152,14 +168,14 @@ function getAppState() {
 
 function saveAppState(nextState) {
   const merged = getAppState();
-  const updated = evaluateAppLock({
+  const updated = {
     ...merged,
     ...(nextState || {}),
     auth: { ...merged.auth, ...((nextState && nextState.auth) || {}) },
-    appLock: { ...merged.appLock, ...((nextState && nextState.appLock) || {}) },
+    appLock: evaluateAppLock({ ...merged.appLock, ...((nextState && nextState.appLock) || {}) }),
     company: { ...merged.company, ...((nextState && nextState.company) || {}) },
     printer: { ...merged.printer, ...((nextState && nextState.printer) || {}) }
-  });
+  };
   store.set("posState", updated);
   return updated;
 }
@@ -553,7 +569,7 @@ async function syncNowWithSupabase() {
   };
 }
 
-function ensureFourTrailingBlankLines(text) {
+function appendFourBlankLines(text) {
   const trimmed = String(text || "").replace(/(?:\r?\n[ \t]*)+$/g, "");
   return `${trimmed}\n\n\n\n`;
 }
@@ -601,7 +617,7 @@ function buildEscPosBuffer(receiptData, state) {
   pushBytes(ESC, 0x45, 0x01);
   pushText("THANK YOU VISIT AGAIN");
   pushBytes(ESC, 0x45, 0x00);
-  // 4 blank lines to push bottom lines past the tear bar on the same bill
+  // 4 blank lines so bottom lines push out on the current bill
   chunks.push(Buffer.from("\n\n\n\n", "ascii"));
 
   if (printerCfg.cutPaper !== false) {
@@ -657,9 +673,11 @@ function sendRawToWindowsShare(sharePath, buffer) {
 }
 
 async function printViaElectronDriver(fullBillText, printerCfg) {
-  const widthMm = printerCfg.paperWidth === "58mm" ? "58mm" : "80mm";
-  const fontSizePx = printerCfg.paperWidth === "58mm" ? "11px" : "12px";
-  const textWithFooterLines = ensureFourTrailingBlankLines(fullBillText);
+  const is58 = printerCfg.paperWidth === "58mm";
+  const widthMm = is58 ? "58mm" : "80mm";
+  const boxWidthPx = is58 ? "195px" : "275px";
+  const fontSizePx = is58 ? "10px" : "12px";
+  const textWithFooterLines = appendFourBlankLines(fullBillText);
   const escaped = textWithFooterLines
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -678,16 +696,17 @@ async function printViaElectronDriver(fullBillText, printerCfg) {
 <head>
 <meta charset="UTF-8" />
 <style>
-  @page { margin: 0mm; size: ${widthMm} auto; }
+  @page { margin: 2mm; }
   body {
     margin: 0;
-    padding: 4px 4px 12mm 4px;
-    width: ${widthMm};
+    padding: 2px;
+    width: ${boxWidthPx};
     font-family: "Consolas", "Courier New", monospace;
     font-size: ${fontSizePx};
     line-height: 1.25;
     color: #000;
-    white-space: pre;
+    white-space: pre-wrap;
+    word-break: break-word;
   }
 </style>
 </head>
@@ -751,7 +770,7 @@ ipcMain.handle("pos:unlock-app", (_event, code) => {
     new Set([...(current.appLock?.unlockedAnnualKeys || []), annualKey])
   );
 
-  const updated = saveAppState({
+  const nextState = {
     ...current,
     appLock: {
       ...current.appLock,
@@ -760,9 +779,10 @@ ipcMain.handle("pos:unlock-app", (_event, code) => {
       billsGeneratedCount: 0,
       unlockedAnnualKeys
     }
-  });
+  };
 
-  return { ok: true, message: "App unlocked.", state: updated };
+  store.set("posState", nextState);
+  return { ok: true, message: "App unlocked.", state: nextState };
 });
 
 ipcMain.handle("pos:authorize-client", async (_event, creds) => {
