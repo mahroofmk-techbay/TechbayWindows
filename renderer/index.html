@@ -119,8 +119,9 @@
       background: #fff; border: 1px solid #e2e8f0; border-radius: 8px;
       padding: 16px; margin-bottom: 16px;
     }
-    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
     .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
     .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
     input, select, textarea {
       padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 14px;
@@ -142,6 +143,76 @@
       cursor: pointer; text-align: center;
     }
     .tile:hover { background: #dbeafe; }
+
+    /* Statistics Dashboard Cards & Charts */
+    .kpi-card {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 12px 14px;
+    }
+    .kpi-label { font-size: 12px; color: #64748b; }
+    .kpi-value { font-size: 20px; font-weight: 700; color: #0f172a; margin-top: 4px; }
+    .kpi-sub { font-size: 11px; color: #475569; margin-top: 2px; }
+
+    .section-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .section-header h3 { margin: 0; font-size: 16px; color: #0f172a; }
+
+    .chart-box {
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 12px;
+      background: #fcfcfd;
+      min-height: 250px;
+    }
+    .chart-title {
+      font-size: 12px;
+      font-weight: 700;
+      color: #334155;
+      margin-bottom: 8px;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+    }
+    .donut-wrap {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .legend-list {
+      flex: 1;
+      min-width: 150px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 12px;
+    }
+    .legend-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .legend-swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 2px;
+      display: inline-block;
+      margin-right: 6px;
+      flex-shrink: 0;
+    }
+    .svg-chart {
+      width: 100%;
+      height: 195px;
+      display: block;
+    }
 
     /* Tables Grid */
     .table-cards {
@@ -226,7 +297,7 @@
       <div class="brand">Techbay POS</div>
       <div class="client-badge" id="activeClientLabel">Client: -</div>
       <button class="nav-btn active" data-tab="tab-tables">Tables &amp; Billing</button>
-      <button class="nav-btn" data-tab="tab-dashboard">Dashboard (POS Grid)</button>
+      <button class="nav-btn" data-tab="tab-dashboard">Dashboard (Statistics)</button>
       <button class="nav-btn" data-tab="tab-products">Products</button>
       <button class="nav-btn" data-tab="tab-customers">Customers</button>
       <button class="nav-btn" data-tab="tab-purchase">Purchase</button>
@@ -316,11 +387,169 @@
           </div>
         </section>
 
-        <!-- DASHBOARD (POS GRID) -->
+        <!-- DASHBOARD (STATISTICS) -->
         <section id="tab-dashboard" class="panel">
+          <!-- Top Overview KPIs -->
+          <div class="card">
+            <div class="section-header">
+              <h3>Statistics Overview</h3>
+              <span class="muted" id="statsPeriodCaption">Live sales &amp; item analytics</span>
+            </div>
+            <div class="grid-4" id="statsKpiGrid"></div>
+          </div>
+
+          <!-- 1. Item-Wise Statistics (Month & Year Dropdowns + Donut & Rectangular Bar) -->
+          <div class="card">
+            <div class="section-header">
+              <h3>1. Item-Wise Sales Statistics</h3>
+              <div class="row">
+                <label class="muted" for="itemStatMonth">Month</label>
+                <select id="itemStatMonth">
+                  <option value="ALL">All Months</option>
+                  <option value="01">January</option>
+                  <option value="02">February</option>
+                  <option value="03">March</option>
+                  <option value="04">April</option>
+                  <option value="05">May</option>
+                  <option value="06">June</option>
+                  <option value="07">July</option>
+                  <option value="08">August</option>
+                  <option value="09">September</option>
+                  <option value="10">October</option>
+                  <option value="11">November</option>
+                  <option value="12">December</option>
+                </select>
+                <label class="muted" for="itemStatYear">Year</label>
+                <select id="itemStatYear"></select>
+              </div>
+            </div>
+
+            <div class="grid-2">
+              <div class="chart-box">
+                <div class="chart-title">Item Share (Donut View)</div>
+                <div id="itemDonutChart" class="donut-wrap"></div>
+              </div>
+              <div class="chart-box">
+                <div class="chart-title">Top Items Revenue (Rectangular Bar View)</div>
+                <div id="itemBarChart"></div>
+              </div>
+            </div>
+
+            <table>
+              <thead>
+                <tr><th>Item</th><th>Qty Sold</th><th>Revenue</th><th>Share %</th></tr>
+              </thead>
+              <tbody id="tblItemStats"></tbody>
+            </table>
+          </div>
+
+          <!-- 2. Daily Summary (Month Dropdown + Curve & Rectangular Bar) -->
+          <div class="card">
+            <div class="section-header">
+              <h3>2. Daily Sales Summary</h3>
+              <div class="row">
+                <label class="muted" for="dailyStatMonth">Month</label>
+                <select id="dailyStatMonth">
+                  <option value="01">January</option>
+                  <option value="02">February</option>
+                  <option value="03">March</option>
+                  <option value="04">April</option>
+                  <option value="05">May</option>
+                  <option value="06">June</option>
+                  <option value="07">July</option>
+                  <option value="08">August</option>
+                  <option value="09">September</option>
+                  <option value="10">October</option>
+                  <option value="11">November</option>
+                  <option value="12">December</option>
+                </select>
+                <label class="muted" for="dailyStatYear">Year</label>
+                <select id="dailyStatYear"></select>
+              </div>
+            </div>
+
+            <div class="grid-2">
+              <div class="chart-box">
+                <div class="chart-title">Daily Trend (Curve View)</div>
+                <div id="dailyCurveChart"></div>
+              </div>
+              <div class="chart-box">
+                <div class="chart-title">Daily Sales (Rectangular Bar View)</div>
+                <div id="dailyBarChart"></div>
+              </div>
+            </div>
+
+            <table>
+              <thead>
+                <tr><th>Date</th><th>Bills</th><th>Sales Total</th></tr>
+              </thead>
+              <tbody id="tblDailyStats"></tbody>
+            </table>
+          </div>
+
+          <!-- 3. Monthly Summary (Year Dropdown + Rectangular Bar & Curve) -->
+          <div class="card">
+            <div class="section-header">
+              <h3>3. Monthly Sales Summary</h3>
+              <div class="row">
+                <label class="muted" for="monthlyStatYear">Year</label>
+                <select id="monthlyStatYear"></select>
+              </div>
+            </div>
+
+            <div class="grid-2">
+              <div class="chart-box">
+                <div class="chart-title">Monthly Sales (Rectangular Bar View)</div>
+                <div id="monthlyBarChart"></div>
+              </div>
+              <div class="chart-box">
+                <div class="chart-title">Monthly Trajectory (Curve View)</div>
+                <div id="monthlyCurveChart"></div>
+              </div>
+            </div>
+
+            <table>
+              <thead>
+                <tr><th>Month</th><th>Bills</th><th>Sales Total</th></tr>
+              </thead>
+              <tbody id="tblMonthlyStats"></tbody>
+            </table>
+          </div>
+
+          <!-- 4. Yearly Summary (Rectangular Bar, Donut & Curve) -->
+          <div class="card">
+            <div class="section-header">
+              <h3>4. Yearly Sales Summary</h3>
+              <span class="muted">All recorded years</span>
+            </div>
+
+            <div class="grid-3">
+              <div class="chart-box">
+                <div class="chart-title">Yearly Sales (Rectangular Bar)</div>
+                <div id="yearlyBarChart"></div>
+              </div>
+              <div class="chart-box">
+                <div class="chart-title">Yearly Share (Donut)</div>
+                <div id="yearlyDonutChart" class="donut-wrap"></div>
+              </div>
+              <div class="chart-box">
+                <div class="chart-title">Yearly Growth (Curve)</div>
+                <div id="yearlyCurveChart"></div>
+              </div>
+            </div>
+
+            <table>
+              <thead>
+                <tr><th>Year</th><th>Bills</th><th>Sales Total</th></tr>
+              </thead>
+              <tbody id="tblYearlyStats"></tbody>
+            </table>
+          </div>
+
+          <!-- Quick POS Grid (Preserved for fast item tapping) -->
           <div class="card">
             <div class="row" style="justify-content:space-between;">
-              <h3 style="margin:0;">POS Quick Grid</h3>
+              <h3 style="margin:0;">Quick POS Product Grid</h3>
               <strong id="posGridTargetLabel">Target: Takeaway</strong>
             </div>
             <p class="muted">Tap any product tile to add to the active Table / Takeaway billing box.</p>
