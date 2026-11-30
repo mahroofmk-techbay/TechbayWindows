@@ -44,6 +44,40 @@
     }
     #authGateStatus { margin-top: 12px; font-size: 12px; color: #b91c1c; min-height: 18px; }
 
+    /* App Lock Screen */
+    #appLockOverlay {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background: rgba(15, 23, 42, 0.92);
+    }
+    #appLockOverlay.active { display: flex; }
+    .lock-card {
+      width: 100%;
+      max-width: 420px;
+      background: #ffffff;
+      border-radius: 12px;
+      padding: 28px;
+      box-shadow: 0 24px 50px rgba(0, 0, 0, 0.45);
+    }
+    .lock-card h2 { margin: 0 0 8px; font-size: 22px; color: #991b1b; }
+    .lock-card p { margin: 0 0 16px; font-size: 13px; color: #475569; }
+    .lock-card label { display: block; font-size: 13px; font-weight: 600; color: #334155; }
+    .lock-card input {
+      width: 100%;
+      margin-top: 6px;
+      padding: 10px 12px;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      font-size: 14px;
+    }
+    .lock-card button { width: 100%; margin-top: 16px; padding: 11px 14px; }
+    #appLockStatus { margin-top: 10px; font-size: 12px; color: #b91c1c; min-height: 18px; }
+
     /* App Shell */
     .app { display: none; min-height: 100vh; }
     .app.active { display: flex; }
@@ -158,6 +192,18 @@
   </style>
 </head>
 <body>
+  <!-- Lock Screen (5-bill threshold or annual bill date anniversary) -->
+  <div id="appLockOverlay">
+    <div class="lock-card">
+      <h2>Techbay POS Locked</h2>
+      <p id="appLockReason">Enter unlock code to continue using Techbay POS.</p>
+      <label for="unlockCodeInput">Unlock Code</label>
+      <input id="unlockCodeInput" type="password" placeholder="Enter unlock code" autocomplete="off" />
+      <button id="btnUnlockApp" type="button">Unlock Application</button>
+      <div id="appLockStatus"></div>
+    </div>
+  </div>
+
   <!-- Client Authorization Gate -->
   <div id="authGate">
     <div class="auth-card">
