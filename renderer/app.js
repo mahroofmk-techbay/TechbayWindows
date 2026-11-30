@@ -5,6 +5,8 @@ let latestReceiptPayload = null;
 
 const SYNCED_ENTITIES = new Set(["product", "sale", "bill", "receipt", "table", "kot"]);
 const BILL_LOCK_THRESHOLD = 5;
+const CHART_COLORS = ["#2563eb", "#0ea5e9", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#ec4899", "#14b8a6"];
+const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 function showNotice(msg) {
   const el = document.getElementById("topNotice");
@@ -73,6 +75,458 @@ function applyAuthVisibility() {
       ? `Client: ${state.auth.clientName} (${state.auth.clientId})`
       : `Client: ${state.auth.clientId}`;
     document.getElementById("activeClientLabel").textContent = label;
+  }
+}
+
+// --- STATISTICS & STANDARD CHART RENDERERS (DONUT, RECTANGULAR BAR, CURVE) ---
+function parseSaleDateParts(sale) {
+  const raw = String(sale?.date || sale?.created_at || "").slice(0, 10);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  if (match) {
+    return { year: match[1], month: match[2], day: match[3], isoDate: raw };
+  }
+  const now = new Date();
+  return {
+    year: String(now.getFullYear()),
+    month: String(now.getMonth() + 1).padStart(2, "0"),
+    day: String(now.getDate()).padStart(2, "0"),
+    isoDate: now.toISOString().slice(0, 10)
+  };
+}
+
+function extractSaleItems(sale) {
+  if (Array.isArray(sale.items) && sale.items.length > 0) {
+    return sale.items.map((it) => {
+      const qty = Number(it.qty ?? it.quantity ?? 1);
+      const price = Number(it.price ?? it.rate ?? it.unitPrice ?? 0);
+      return {
+        name: String(it.name ?? it.product_name ?? it.productName ?? "Item").trim() || "Item",
+        qty,
+        amount: Number(it.amount ?? qty * price)
+      };
+    });
+  }
+  const fallbackQty = Number(sale.qty || 1);
+  const fallbackTotal = Number(sale.total || 0);
+  const fallbackName = String(sale.productName || "Bill Item").trim() || "Bill Item";
+  return [{ name: fallbackName, qty: fallbackQty, amount: fallbackTotal }];
+}
+
+function escapeXml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function renderDonutChart(container, series) {
+  if (!container) return;
+  const clean = (series || []).filter((s) => Number(s.value || 0) > 0);
+  const total = clean.reduce((sum, s) => sum + Number(s.value || 0), 0);
+  if (!clean.length || total <= 0) {
+    container.innerHTML = `<div class="muted">No data for selected filter.</div>`;
+    return;
+  }
+
+  const size = 165;
+  const cx = size / 2;
+  const cy = size / 2;
+  const rOuter = 64;
+  const rInner = 38;
+  let angleAcc = -Math.PI / 2;
+  const paths = [];
+
+  clean.slice(0, 7).forEach((item, i) => {
+    const val = Number(item.value || 0);
+    const sliceAngle = (val / total) * Math.PI * 2;
+    const x1 = cx + rOuter * Math.cos(angleAcc);
+    const y1 = cy + rOuter * Math.sin(angleAcc);
+    const endAngle = angleAcc + sliceAngle;
+    const x2 = cx + rOuter * Math.cos(endAngle);
+    const y2 = cy + rOuter * Math.sin(endAngle);
+
+    const ix1 = cx + rInner * Math.cos(endAngle);
+    const iy1 = cy + rInner * Math.sin(endAngle);
+    const ix2 = cx + rInner * Math.cos(angleAcc);
+    const iy2 = cy + rInner * Math.sin(angleAcc);
+
+    const largeArc = sliceAngle > Math.PI ? 1 : 0;
+    const color = CHART_COLORS[i % CHART_COLORS.length];
+
+    if (clean.length === 1 || sliceAngle >= Math.PI * 1.999) {
+      paths.push(
+        `<circle cx="${cx}" cy="${cy}" r="${rOuter}" fill="${color}" />` +
+        `<circle cx="${cx}" cy="${cy}" r="${rInner}" fill="#fcfcfd" />`
+      );
+    } else {
+      const d = [
+        `M ${x1.toFixed(2)} ${y1.toFixed(2)}`,
+        `A ${rOuter} ${rOuter} 0 ${largeArc} 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`,
+        `L ${ix1.toFixed(2)} ${iy1.toFixed(2)}`,
+        `A ${rInner} ${rInner} 0 ${largeArc} 0 ${ix2.toFixed(2)} ${iy2.toFixed(2)}`,
+        "Z"
+      ].join(" ");
+      paths.push(`<path d="${d}" fill="${color}" />`);
+    }
+    angleAcc = endAngle;
+  });
+
+  const legendHtml = clean
+    .slice(0, 7)
+    .map((item, i) => {
+      const pct = ((Number(item.value || 0) / total) * 100).toFixed(1);
+      const color = CHART_COLORS[i % CHART_COLORS.length];
+      return `
+        <div class="legend-item">
+          <span><span class="legend-swatch" style="background:${color};"></span>${escapeXml(item.label)}</span>
+          <strong>${Number(item.value).toFixed(2)} (${pct}%)</strong>
+        </div>
+      `;
+    })
+    .join("");
+
+  container.innerHTML = `
+    <svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" style="flex-shrink:0;">
+      ${paths.join("")}
+      <text x="${cx}" y="${cy - 3}" text-anchor="middle" font-size="10" fill="#64748b">TOTAL</text>
+      <text x="${cx}" y="${cy + 12}" text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a">${total.toFixed(0)}</text>
+    </svg>
+    <div class="legend-list">${legendHtml}</div>
+  `;
+}
+
+function renderRectangularBarChart(container, series) {
+  if (!container) return;
+  const rows = (series || []).slice(0, 14);
+  const maxVal = Math.max(0, ...rows.map((r) => Number(r.value || 0)));
+  if (!rows.length || maxVal <= 0) {
+    container.innerHTML = `<div class="muted">No data for selected filter.</div>`;
+    return;
+  }
+
+  const width = 460;
+  const height = 195;
+  const padLeft = 42;
+  const padRight = 12;
+  const padTop = 16;
+  const padBottom = 34;
+  const plotW = width - padLeft - padRight;
+  const plotH = height - padTop - padBottom;
+  const step = plotW / rows.length;
+  const barW = Math.max(8, Math.min(34, step * 0.62));
+
+  const gridLines = [0, 0.5, 1]
+    .map((ratio) => {
+      const y = padTop + plotH * (1 - ratio);
+      const label = (maxVal * ratio).toFixed(0);
+      return `
+        <line x1="${padLeft}" y1="${y.toFixed(1)}" x2="${width - padRight}" y2="${y.toFixed(1)}" stroke="#e2e8f0" stroke-dasharray="3,3" />
+        <text x="${padLeft - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" font-size="10" fill="#64748b">${label}</text>
+      `;
+    })
+    .join("");
+
+  const bars = rows
+    .map((r, i) => {
+      const val = Number(r.value || 0);
+      const h = (val / maxVal) * plotH;
+      const x = padLeft + i * step + (step - barW) / 2;
+      const y = padTop + plotH - h;
+      const color = CHART_COLORS[i % CHART_COLORS.length];
+      const shortLabel = String(r.label || "").slice(0, 8);
+      return `
+        <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, h).toFixed(1)}" rx="2" fill="${color}" />
+        <text x="${(x + barW / 2).toFixed(1)}" y="${height - 12}" text-anchor="middle" font-size="9.5" fill="#475569">${escapeXml(shortLabel)}</text>
+      `;
+    })
+    .join("");
+
+  container.innerHTML = `
+    <svg class="svg-chart" viewBox="0 0 ${width} ${height}">
+      ${gridLines}
+      <line x1="${padLeft}" y1="${padTop + plotH}" x2="${width - padRight}" y2="${padTop + plotH}" stroke="#94a3b8" />
+      ${bars}
+    </svg>
+  `;
+}
+
+function renderCurveChart(container, series) {
+  if (!container) return;
+  const rows = series || [];
+  const maxVal = Math.max(0, ...rows.map((r) => Number(r.value || 0)));
+  if (!rows.length || maxVal <= 0) {
+    container.innerHTML = `<div class="muted">No trend data for selected filter.</div>`;
+    return;
+  }
+
+  const width = 460;
+  const height = 195;
+  const padLeft = 42;
+  const padRight = 14;
+  const padTop = 16;
+  const padBottom = 34;
+  const plotW = width - padLeft - padRight;
+  const plotH = height - padTop - padBottom;
+
+  const pts = rows.map((r, i) => {
+    const x = rows.length === 1 ? padLeft + plotW / 2 : padLeft + (i / (rows.length - 1)) * plotW;
+    const y = padTop + plotH - (Number(r.value || 0) / maxVal) * plotH;
+    return { x, y, label: String(r.label || ""), value: Number(r.value || 0) };
+  });
+
+  let pathD = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+  for (let i = 1; i < pts.length; i++) {
+    const prev = pts[i - 1];
+    const curr = pts[i];
+    const midX = ((prev.x + curr.x) / 2).toFixed(1);
+    pathD += ` C ${midX} ${prev.y.toFixed(1)}, ${midX} ${curr.y.toFixed(1)}, ${curr.x.toFixed(1)} ${curr.y.toFixed(1)}`;
+  }
+
+  const areaD = `${pathD} L ${pts[pts.length - 1].x.toFixed(1)} ${(padTop + plotH).toFixed(1)} L ${pts[0].x.toFixed(1)} ${(padTop + plotH).toFixed(1)} Z`;
+
+  const stepLabel = Math.max(1, Math.ceil(pts.length / 8));
+  const xLabels = pts
+    .filter((_, idx) => idx % stepLabel === 0 || idx === pts.length - 1)
+    .map(
+      (p) => `<text x="${p.x.toFixed(1)}" y="${height - 12}" text-anchor="middle" font-size="9.5" fill="#475569">${escapeXml(p.label.slice(0, 7))}</text>`
+    )
+    .join("");
+
+  const dots = pts
+    .map((p) => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3" fill="#2563eb" />`)
+    .join("");
+
+  container.innerHTML = `
+    <svg class="svg-chart" viewBox="0 0 ${width} ${height}">
+      <line x1="${padLeft}" y1="${padTop}" x2="${width - padRight}" y2="${padTop}" stroke="#e2e8f0" stroke-dasharray="3,3" />
+      <line x1="${padLeft}" y1="${padTop + plotH / 2}" x2="${width - padRight}" y2="${padTop + plotH / 2}" stroke="#e2e8f0" stroke-dasharray="3,3" />
+      <line x1="${padLeft}" y1="${padTop + plotH}" x2="${width - padRight}" y2="${padTop + plotH}" stroke="#94a3b8" />
+      <text x="${padLeft - 6}" y="${padTop + 4}" text-anchor="end" font-size="10" fill="#64748b">${maxVal.toFixed(0)}</text>
+      <text x="${padLeft - 6}" y="${padTop + plotH + 3}" text-anchor="end" font-size="10" fill="#64748b">0</text>
+      <path d="${areaD}" fill="rgba(37, 99, 235, 0.14)" />
+      <path d="${pathD}" fill="none" stroke="#2563eb" stroke-width="2.5" />
+      ${dots}
+      ${xLabels}
+    </svg>
+  `;
+}
+
+function syncYearDropdowns(sales) {
+  const yearsSet = new Set([String(new Date().getFullYear())]);
+  for (const s of sales || []) {
+    const parts = parseSaleDateParts(s);
+    if (parts.year) yearsSet.add(parts.year);
+  }
+  const sortedYears = Array.from(yearsSet).sort((a, b) => Number(b) - Number(a));
+  const latestYear = sortedYears[0];
+
+  const yearSelects = [
+    { el: document.getElementById("itemStatYear"), allowAll: true },
+    { el: document.getElementById("dailyStatYear"), allowAll: false },
+    { el: document.getElementById("monthlyStatYear"), allowAll: false }
+  ];
+
+  for (const { el, allowAll } of yearSelects) {
+    if (!el) continue;
+    const prev = el.value;
+    const options = [];
+    if (allowAll) options.push(`<option value="ALL">All Years</option>`);
+    for (const yr of sortedYears) {
+      options.push(`<option value="${yr}">${yr}</option>`);
+    }
+    el.innerHTML = options.join("");
+    if (prev && Array.from(el.options).some((o) => o.value === prev)) {
+      el.value = prev;
+    } else {
+      el.value = allowAll ? "ALL" : latestYear;
+    }
+  }
+}
+
+function renderStatisticsDashboard() {
+  const sales = Array.isArray(state?.sales) ? state.sales : [];
+  syncYearDropdowns(sales);
+
+  const now = new Date();
+  const currentMonth = String(now.getMonth() + 1).padStart(2, "0");
+  const currentYear = String(now.getFullYear());
+  const todayIso = now.toISOString().slice(0, 10);
+
+  if (document.getElementById("dailyStatMonth") && !document.getElementById("dailyStatMonth").dataset.initialized) {
+    document.getElementById("dailyStatMonth").value = currentMonth;
+    document.getElementById("dailyStatMonth").dataset.initialized = "1";
+  }
+
+  // Top KPIs
+  const totalRevenue = sales.reduce((sum, s) => sum + Number(s.total || 0), 0);
+  const todayRevenue = sales
+    .filter((s) => parseSaleDateParts(s).isoDate === todayIso)
+    .reduce((sum, s) => sum + Number(s.total || 0), 0);
+  const monthRevenue = sales
+    .filter((s) => {
+      const p = parseSaleDateParts(s);
+      return p.year === currentYear && p.month === currentMonth;
+    })
+    .reduce((sum, s) => sum + Number(s.total || 0), 0);
+  const avgBill = sales.length ? totalRevenue / sales.length : 0;
+
+  if (document.getElementById("statsKpiGrid")) {
+    document.getElementById("statsKpiGrid").innerHTML = `
+      <div class="kpi-card">
+        <div class="kpi-label">Total Sales</div>
+        <div class="kpi-value">${totalRevenue.toFixed(2)}</div>
+        <div class="kpi-sub">${sales.length} bills</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Today's Sales</div>
+        <div class="kpi-value">${todayRevenue.toFixed(2)}</div>
+        <div class="kpi-sub">${todayIso}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">This Month (${MONTH_NAMES[now.getMonth()]} ${currentYear})</div>
+        <div class="kpi-value">${monthRevenue.toFixed(2)}</div>
+        <div class="kpi-sub">Current calendar month</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Average Bill Value</div>
+        <div class="kpi-value">${avgBill.toFixed(2)}</div>
+        <div class="kpi-sub">${(state.products || []).length} products</div>
+      </div>
+    `;
+  }
+
+  // 1. Item-Wise Statistics (Month & Year Dropdowns)
+  const selItemMonth = document.getElementById("itemStatMonth")?.value || "ALL";
+  const selItemYear = document.getElementById("itemStatYear")?.value || "ALL";
+  const itemMap = new Map();
+
+  for (const s of sales) {
+    const p = parseSaleDateParts(s);
+    if (selItemYear !== "ALL" && p.year !== selItemYear) continue;
+    if (selItemMonth !== "ALL" && p.month !== selItemMonth) continue;
+
+    for (const it of extractSaleItems(s)) {
+      const existing = itemMap.get(it.name) || { name: it.name, qty: 0, amount: 0 };
+      existing.qty += Number(it.qty || 0);
+      existing.amount += Number(it.amount || 0);
+      itemMap.set(it.name, existing);
+    }
+  }
+
+  const itemRows = Array.from(itemMap.values()).sort((a, b) => b.amount - a.amount);
+  const itemGrandTotal = itemRows.reduce((sum, r) => sum + r.amount, 0);
+
+  renderDonutChart(
+    document.getElementById("itemDonutChart"),
+    itemRows.map((r) => ({ label: r.name, value: r.amount }))
+  );
+  renderRectangularBarChart(
+    document.getElementById("itemBarChart"),
+    itemRows.map((r) => ({ label: r.name, value: r.amount }))
+  );
+  if (document.getElementById("tblItemStats")) {
+    document.getElementById("tblItemStats").innerHTML = itemRows.length
+      ? itemRows
+          .map((r) => {
+            const pct = itemGrandTotal > 0 ? ((r.amount / itemGrandTotal) * 100).toFixed(1) : "0.0";
+            return `<tr><td>${escapeXml(r.name)}</td><td>${r.qty}</td><td>${r.amount.toFixed(2)}</td><td>${pct}%</td></tr>`;
+          })
+          .join("")
+      : `<tr><td colspan="4" class="muted">No item sales for this filter.</td></tr>`;
+  }
+
+  // 2. Daily Summary (Month & Year Dropdowns)
+  const selDailyMonth = document.getElementById("dailyStatMonth")?.value || currentMonth;
+  const selDailyYear = document.getElementById("dailyStatYear")?.value || currentYear;
+  const dailyMap = new Map();
+
+  for (const s of sales) {
+    const p = parseSaleDateParts(s);
+    if (p.year === selDailyYear && p.month === selDailyMonth) {
+      const cur = dailyMap.get(p.isoDate) || { date: p.isoDate, dayLabel: p.day, bills: 0, total: 0 };
+      cur.bills += 1;
+      cur.total += Number(s.total || 0);
+      dailyMap.set(p.isoDate, cur);
+    }
+  }
+
+  const dailyRows = Array.from(dailyMap.values()).sort((a, b) => a.date.localeCompare(b.date));
+  renderCurveChart(
+    document.getElementById("dailyCurveChart"),
+    dailyRows.map((d) => ({ label: d.dayLabel, value: d.total }))
+  );
+  renderRectangularBarChart(
+    document.getElementById("dailyBarChart"),
+    dailyRows.map((d) => ({ label: d.dayLabel, value: d.total }))
+  );
+  if (document.getElementById("tblDailyStats")) {
+    document.getElementById("tblDailyStats").innerHTML = dailyRows.length
+      ? dailyRows
+          .map((d) => `<tr><td>${d.date}</td><td>${d.bills}</td><td>${d.total.toFixed(2)}</td></tr>`)
+          .join("")
+      : `<tr><td colspan="3" class="muted">No daily sales in ${selDailyMonth}/${selDailyYear}.</td></tr>`;
+  }
+
+  // 3. Monthly Summary (Year Dropdown)
+  const selMonthlyYear = document.getElementById("monthlyStatYear")?.value || currentYear;
+  const monthlyRows = MONTH_NAMES.map((mName, idx) => {
+    const mKey = String(idx + 1).padStart(2, "0");
+    let bills = 0;
+    let total = 0;
+    for (const s of sales) {
+      const p = parseSaleDateParts(s);
+      if (p.year === selMonthlyYear && p.month === mKey) {
+        bills += 1;
+        total += Number(s.total || 0);
+      }
+    }
+    return { monthKey: mKey, label: mName, bills, total };
+  });
+
+  renderRectangularBarChart(
+    document.getElementById("monthlyBarChart"),
+    monthlyRows.map((m) => ({ label: m.label, value: m.total }))
+  );
+  renderCurveChart(
+    document.getElementById("monthlyCurveChart"),
+    monthlyRows.map((m) => ({ label: m.label, value: m.total }))
+  );
+  if (document.getElementById("tblMonthlyStats")) {
+    document.getElementById("tblMonthlyStats").innerHTML = monthlyRows
+      .map((m) => `<tr><td>${m.label} (${selMonthlyYear})</td><td>${m.bills}</td><td>${m.total.toFixed(2)}</td></tr>`)
+      .join("");
+  }
+
+  // 4. Yearly Summary
+  const yearlyMap = new Map();
+  for (const s of sales) {
+    const p = parseSaleDateParts(s);
+    const cur = yearlyMap.get(p.year) || { year: p.year, bills: 0, total: 0 };
+    cur.bills += 1;
+    cur.total += Number(s.total || 0);
+    yearlyMap.set(p.year, cur);
+  }
+  const yearlyRows = Array.from(yearlyMap.values()).sort((a, b) => a.year.localeCompare(b.year));
+
+  renderRectangularBarChart(
+    document.getElementById("yearlyBarChart"),
+    yearlyRows.map((y) => ({ label: y.year, value: y.total }))
+  );
+  renderDonutChart(
+    document.getElementById("yearlyDonutChart"),
+    yearlyRows.map((y) => ({ label: y.year, value: y.total }))
+  );
+  renderCurveChart(
+    document.getElementById("yearlyCurveChart"),
+    yearlyRows.map((y) => ({ label: y.year, value: y.total }))
+  );
+  if (document.getElementById("tblYearlyStats")) {
+    document.getElementById("tblYearlyStats").innerHTML = yearlyRows.length
+      ? yearlyRows
+          .map((y) => `<tr><td>${y.year}</td><td>${y.bills}</td><td>${y.total.toFixed(2)}</td></tr>`)
+          .join("")
+      : `<tr><td colspan="3" class="muted">No yearly sales recorded yet.</td></tr>`;
   }
 }
 
@@ -508,6 +962,7 @@ function renderAll() {
   renderTablesGrid();
   renderBillingBox();
   renderPosTiles();
+  renderStatisticsDashboard();
 
   quickBillProduct.innerHTML = state.products
     .map((p, idx) => `<option value="${idx}">${p.name} (${Number(p.salePrice || 0).toFixed(2)})</option>`)
@@ -599,6 +1054,12 @@ async function triggerPrint(receiptObj, forceMode = null) {
   showNotice(res.message || (res.ok ? "Printed" : "Print failed"));
   return res;
 }
+
+// Statistics filter dropdown listeners
+["itemStatMonth", "itemStatYear", "dailyStatMonth", "dailyStatYear", "monthlyStatYear"].forEach((id) => {
+  const el = document.getElementById(id);
+  if (el) el.addEventListener("change", renderStatisticsDashboard);
+});
 
 btnUnlockApp.addEventListener("click", async () => {
   const code = unlockCodeInput.value;
@@ -817,7 +1278,7 @@ btnGenerateBill.addEventListener("click", async () => {
   receiptSaleSelect.value = sale.id;
 
   await persist();
-  showNotice(`Bill ${billNo} generated — Sales, Receipt, Products & Report updated`);
+  showNotice(`Bill ${billNo} generated — Sales, Receipt, Products, Dashboard & Report updated`);
 
   if (state.printer && state.printer.autoPrintOnCharge) {
     await triggerPrint(formatted);
@@ -950,7 +1411,7 @@ btnAddProduct.addEventListener("click", async () => {
   enqueueSync("product", prod);
   prodName.value = prodSku.value = prodBuy.value = prodSell.value = prodStock.value = "";
   await persist();
-  showNotice(`Added ${prod.name} — Products, POS Grid, Billing, Purchase & Report updated`);
+  showNotice(`Added ${prod.name} — Products, Dashboard, Billing, Purchase & Report updated`);
 });
 
 btnAddCustomer.addEventListener("click", async () => {
