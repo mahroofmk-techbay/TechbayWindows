@@ -3,7 +3,7 @@ let selectedTable = null; // null = Takeaway
 let draftLines = [];
 let latestReceiptPayload = null;
 
-const SYNCED_ENTITIES = new Set(["product", "sale", "bill", "receipt", "table", "kot"]);
+const SYNCED_ENTITIES = new Set(["product", "customer", "sale", "bill", "receipt", "table", "kot"]);
 const BILL_LOCK_THRESHOLD = 5;
 const CHART_COLORS = ["#2563eb", "#0ea5e9", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#ec4899", "#14b8a6"];
 const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -114,10 +114,10 @@ function extractSaleItems(sale) {
 
 function escapeXml(str) {
   return String(str || "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/&/g, "&")
+    .replace(/</g, "<")
+    .replace(/>/g, ">")
+    .replace(/"/g, """);
 }
 
 function renderDonutChart(container, series) {
@@ -1081,7 +1081,7 @@ document.querySelectorAll(".nav-btn").forEach((btn) =>
 btnAuthorizeClient.addEventListener("click", async () => {
   const clientId = authClientId.value.trim();
   const accessKey = authAccessKey.value.trim();
-  authGateStatus.textContent = "Verifying workspace & pulling products, bills, tables & KOTs...";
+  authGateStatus.textContent = "Verifying workspace & pulling products, customers, bills, tables & KOTs...";
 
   const res = await window.posApi.authorizeClient({ clientId, accessKey });
   authGateStatus.textContent = res.message;
@@ -1417,16 +1417,22 @@ btnAddProduct.addEventListener("click", async () => {
 btnAddCustomer.addEventListener("click", async () => {
   const name = custName.value.trim();
   if (!name) return;
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "cust";
+  const nowIso = new Date().toISOString();
   const cust = {
     id: "C" + Date.now(),
+    sync_id: `cust-${slug}-${Date.now().toString().slice(-5)}`,
     name,
     phone: custPhone.value.trim(),
-    address: custAddress.value.trim()
+    address: custAddress.value.trim(),
+    notes: "",
+    created_at: nowIso
   };
   state.customers.push(cust);
+  enqueueSync("customer", cust);
   custName.value = custPhone.value = custAddress.value = "";
   await persist();
-  showNotice(`Added customer ${cust.name}`);
+  showNotice(`Added customer ${cust.name} — Queued for sync`);
 });
 
 btnCreatePurchase.addEventListener("click", async () => {
@@ -1510,7 +1516,7 @@ btnSyncCloud.addEventListener("click", async () => {
   const res = await window.posApi.syncNow();
   syncStatus.textContent = res.message;
   await reloadAndRefreshAll();
-  showNotice("Synced Products, Bills/Receipts, Tables & KOTs — All tabs updated");
+  showNotice("Synced Products, Customers, Bills/Receipts, Tables & KOTs — All tabs updated");
 });
 
 (async function init() {
