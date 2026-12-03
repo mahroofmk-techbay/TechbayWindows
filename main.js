@@ -238,6 +238,28 @@ function mapQueueItemToSupabase(item, clientId) {
     };
   }
 
+  if (entity === "customer") {
+    const cleanName = String(p.name || "").trim();
+    const fallbackSlug = cleanName
+      ? `cust-${cleanName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`
+      : `cust-${crypto.randomUUID().slice(0, 8)}`;
+    const syncId = String(p.sync_id || p.id || fallbackSlug).trim();
+    return {
+      table: "customers",
+      onConflict: "sync_id",
+      row: {
+        client_id: clientId,
+        sync_id: syncId,
+        name: cleanName,
+        phone: String(p.phone || "").trim(),
+        address: String(p.address || "").trim(),
+        notes: String(p.notes || "").trim(),
+        created_at: p.created_at || p.date || nowIso,
+        updated_at: nowIso
+      }
+    };
+  }
+
   if (entity === "sale" || entity === "bill" || entity === "receipt") {
     const syncId = p.sync_id || p.id || `sale-${crypto.randomUUID().slice(0, 8)}`;
     const subtotal = Number(p.subtotal ?? p.total ?? 0);
@@ -400,6 +422,7 @@ async function syncNowWithSupabase() {
 
   const encodedClientId = encodeURIComponent(clientId);
   let pulledProducts = 0;
+  let pulledCustomers = 0;
   let pulledTables = 0;
   let pulledKots = 0;
   let pulledBills = 0;
@@ -435,6 +458,41 @@ async function syncNowWithSupabase() {
           pulledProducts++;
         }
         state = saveAppState({ ...state, products: localProducts });
+      }
+    }
+
+    const custRes = await fetch(`${restBase}/customers?client_id=eq.${encodedClientId}&select=*`, {
+      method: "GET",
+      headers: getHeaders(apiKey, false)
+    });
+    if (custRes.ok) {
+      const remoteCustomers = await custRes.json();
+      if (Array.isArray(remoteCustomers)) {
+        const localCustomers = [...state.customers];
+        for (const rc of remoteCustomers) {
+          const syncId = String(rc.sync_id || rc.id || "").trim();
+          const name = String(rc.name || "").trim();
+          if (!name && !syncId) continue;
+          const idx = localCustomers.findIndex(
+            (lc) =>
+              (syncId && lc.sync_id === syncId) ||
+              (syncId && lc.id === syncId) ||
+              (name && String(lc.name || "").trim().toLowerCase() === name.toLowerCase())
+          );
+          const mergedCust = {
+            id: idx >= 0 ? localCustomers[idx].id : rc.id || syncId || `C_${Date.now()}_${pulledCustomers}`,
+            sync_id: syncId || (idx >= 0 ? localCustomers[idx].sync_id : ""),
+            name: name || (idx >= 0 ? localCustomers[idx].name : "Customer"),
+            phone: String(rc.phone ?? (idx >= 0 ? localCustomers[idx].phone : "") ?? "").trim(),
+            address: String(rc.address ?? (idx >= 0 ? localCustomers[idx].address : "") ?? "").trim(),
+            notes: String(rc.notes ?? (idx >= 0 ? localCustomers[idx].notes : "") ?? "").trim(),
+            created_at: rc.created_at || (idx >= 0 ? localCustomers[idx].created_at : new Date().toISOString())
+          };
+          if (idx >= 0) localCustomers[idx] = mergedCust;
+          else localCustomers.push(mergedCust);
+          pulledCustomers++;
+        }
+        state = saveAppState({ ...state, customers: localCustomers });
       }
     }
 
@@ -565,7 +623,7 @@ async function syncNowWithSupabase() {
 
   return {
     ok: true,
-    message: `Synced (pushed ${pushedCount}; pulled ${pulledProducts} products, ${pulledTables} tables, ${pulledKots} KOTs, ${pulledBills} bills; pending ${state.syncQueue.length})`
+    message: `Synced (pushed ${pushedCount}; pulled ${pulledProducts} products, ${pulledCustomers} customers, ${pulledTables} tables, ${pulledKots} KOTs, ${pulledBills} bills; pending ${state.syncQueue.length})`
   };
 }
 
@@ -679,9 +737,9 @@ async function printViaElectronDriver(fullBillText, printerCfg) {
   const fontSizePx = is58 ? "10px" : "12px";
   const textWithFooterLines = appendFourBlankLines(fullBillText);
   const escaped = textWithFooterLines
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
+    .replace(/&/g, "&")
+    .replace(/</g, "<")
+    .replace(/>/g, ">");
 
   const printWin = new BrowserWindow({
     show: false,
