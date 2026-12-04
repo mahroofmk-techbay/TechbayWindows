@@ -211,6 +211,11 @@ function parseJsonArray(raw) {
   return [];
 }
 
+function normalizeImageBase64(raw) {
+  if (typeof raw !== "string") return "";
+  return raw.trim();
+}
+
 function mapQueueItemToSupabase(item, clientId) {
   const entity = (item.entity || "").toLowerCase();
   const p = item.payload || {};
@@ -218,6 +223,7 @@ function mapQueueItemToSupabase(item, clientId) {
 
   if (entity === "product") {
     const syncId = p.sync_id || p.id || `prod-${crypto.randomUUID().slice(0, 8)}`;
+    const imageBase64 = normalizeImageBase64(p.image_base64 ?? p.imageBase64 ?? "");
     return {
       table: "products",
       onConflict: "sync_id",
@@ -233,6 +239,7 @@ function mapQueueItemToSupabase(item, clientId) {
         stock: Number(p.stock ?? 0),
         unit_type: p.unit_type || "PIECE",
         unit_scale: p.unit_scale || "pcs",
+        image_base64: imageBase64 || null,
         updated_at: nowIso
       }
     };
@@ -443,6 +450,8 @@ async function syncNowWithSupabase() {
           const idx = localProducts.findIndex(
             (lp) => (syncId && lp.sync_id === syncId) || lp.name.toLowerCase() === name.toLowerCase()
           );
+          const remoteImg = normalizeImageBase64(rp.image_base64 ?? rp.imageBase64 ?? "");
+          const localImg = idx >= 0 ? normalizeImageBase64(localProducts[idx].image_base64) : "";
           const mergedProd = {
             id: idx >= 0 ? localProducts[idx].id : rp.id || syncId || `P_${Date.now()}_${pulledProducts}`,
             sync_id: syncId || (idx >= 0 ? localProducts[idx].sync_id : ""),
@@ -451,7 +460,8 @@ async function syncNowWithSupabase() {
             category: rp.category || (idx >= 0 ? localProducts[idx].category : "General"),
             purchasePrice: Number(rp.cost ?? 0),
             salePrice: Number(rp.price ?? 0),
-            stock: Number(rp.stock ?? 0)
+            stock: Number(rp.stock ?? 0),
+            image_base64: remoteImg || localImg || ""
           };
           if (idx >= 0) localProducts[idx] = mergedProd;
           else localProducts.push(mergedProd);
@@ -675,7 +685,6 @@ function buildEscPosBuffer(receiptData, state) {
   pushBytes(ESC, 0x45, 0x01);
   pushText("THANK YOU VISIT AGAIN");
   pushBytes(ESC, 0x45, 0x00);
-  // 4 blank lines so bottom lines push out on the current bill
   chunks.push(Buffer.from("\n\n\n\n", "ascii"));
 
   if (printerCfg.cutPaper !== false) {
