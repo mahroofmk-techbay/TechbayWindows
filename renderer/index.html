@@ -135,7 +135,7 @@
     button.secondary:hover { background: #334155; }
     button.danger { background: #dc2626; }
     table { width: 100%; border-collapse: collapse; margin-top: 10px; }
-    th, td { border-bottom: 1px solid #e2e8f0; padding: 8px 10px; text-align: left; font-size: 13px; }
+    th, td { border-bottom: 1px solid #e2e8f0; padding: 8px 10px; text-align: left; font-size: 13px; vertical-align: middle; }
     th { background: #f8fafc; font-weight: 600; }
     .pos-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-top: 12px; }
     .tile {
@@ -143,6 +143,38 @@
       cursor: pointer; text-align: center;
     }
     .tile:hover { background: #dbeafe; }
+    .tile-img {
+      width: 68px;
+      height: 68px;
+      object-fit: cover;
+      border-radius: 6px;
+      display: block;
+      margin: 0 auto 8px;
+      border: 1px solid #bfdbfe;
+      background: #ffffff;
+    }
+    .prod-thumb {
+      width: 42px;
+      height: 42px;
+      object-fit: cover;
+      border-radius: 6px;
+      border: 1px solid #cbd5e1;
+      display: block;
+      background: #f8fafc;
+    }
+    .img-preview-box {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-top: 6px;
+    }
+    .img-preview-box img {
+      width: 48px;
+      height: 48px;
+      object-fit: cover;
+      border-radius: 6px;
+      border: 1px solid #cbd5e1;
+    }
 
     /* Statistics Dashboard Cards & Charts */
     .kpi-card {
@@ -287,7 +319,7 @@
       <label for="authAccessKey">Access Key</label>
       <input id="authAccessKey" type="password" placeholder="Enter client access key" autocomplete="current-password" />
 
-      <button id="btnAuthorizeClient" type="button">Authorize &amp; Open POS</button>
+      <button id="btnAuthorizeClient" type="button">Authorize & Open POS</button>
       <div id="authGateStatus"></div>
     </div>
   </div>
@@ -296,7 +328,7 @@
     <aside class="sidebar">
       <div class="brand">Techbay POS</div>
       <div class="client-badge" id="activeClientLabel">Client: -</div>
-      <button class="nav-btn active" data-tab="tab-tables">Tables &amp; Billing</button>
+      <button class="nav-btn active" data-tab="tab-tables">Tables & Billing</button>
       <button class="nav-btn" data-tab="tab-dashboard">Dashboard (Statistics)</button>
       <button class="nav-btn" data-tab="tab-products">Products</button>
       <button class="nav-btn" data-tab="tab-customers">Customers</button>
@@ -318,7 +350,7 @@
 
     <div class="main">
       <header class="topbar">
-        <strong id="headerTitle">Tables &amp; Billing</strong>
+        <strong id="headerTitle">Tables & Billing</strong>
         <span id="topNotice" class="muted"></span>
       </header>
 
@@ -393,7 +425,7 @@
           <div class="card">
             <div class="section-header">
               <h3>Statistics Overview</h3>
-              <span class="muted" id="statsPeriodCaption">Live sales &amp; item analytics</span>
+              <span class="muted" id="statsPeriodCaption">Live sales & item analytics</span>
             </div>
             <div class="grid-4" id="statsKpiGrid"></div>
           </div>
@@ -568,13 +600,22 @@
               <input id="prodBuy" type="number" step="0.01" placeholder="Purchase Price" />
               <input id="prodSell" type="number" step="0.01" placeholder="Sale Price" />
               <input id="prodStock" type="number" step="1" placeholder="Opening Stock" />
+              <div>
+                <input id="prodImageFile" type="file" accept="image/*" style="width:100%;" />
+                <div class="img-preview-box">
+                  <img id="prodImagePreview" src="" alt="Preview" style="display:none;" />
+                  <button id="btnClearProdImage" type="button" class="secondary" style="padding:5px 10px;font-size:12px;">Clear Image</button>
+                </div>
+              </div>
+            </div>
+            <div style="margin-top:12px;">
               <button id="btnAddProduct" type="button">Save Product</button>
             </div>
           </div>
           <div class="card">
             <h3>Product List</h3>
             <table>
-              <thead><tr><th>SKU</th><th>Name</th><th>Buy</th><th>Sell</th><th>Stock</th></tr></thead>
+              <thead><tr><th>Image</th><th>SKU</th><th>Name</th><th>Buy</th><th>Sell</th><th>Stock</th></tr></thead>
               <tbody id="tblProducts"></tbody>
             </table>
           </div>
@@ -670,7 +711,7 @@
             </div>
           </div>
           <div class="card">
-            <h3>Sales &amp; Sale Returns</h3>
+            <h3>Sales & Sale Returns</h3>
             <table>
               <thead><tr><th>Receipt</th><th>Customer</th><th>Total</th><th>Date</th></tr></thead>
               <tbody id="tblSales"></tbody>
@@ -748,7 +789,7 @@
                   <input id="prtEscposShare" placeholder="\\localhost\POS80" style="width:100%;margin-top:4px;" />
                 </div>
                 <div>
-                  <label class="muted">Network Printer IP &amp; Port</label>
+                  <label class="muted">Network Printer IP & Port</label>
                   <div class="row" style="margin-top:4px;">
                     <input id="prtEscposIp" placeholder="192.168.1.100" style="flex:1;min-width:120px;" />
                     <input id="prtEscposPort" type="number" value="9100" style="width:82px;" />
@@ -793,7 +834,7 @@
         <!-- SETUP -->
         <section id="tab-setup" class="panel">
           <div class="card">
-            <h3>Company &amp; Receipt Header Setup</h3>
+            <h3>Company & Receipt Header Setup</h3>
             <div class="grid-3">
               <div>
                 <label class="muted">Store / Restaurant Name</label>
