@@ -2,6 +2,7 @@ let state = null;
 let selectedTable = null; // null = Takeaway
 let draftLines = [];
 let latestReceiptPayload = null;
+let pendingProductImageBase64 = "";
 
 const SYNCED_ENTITIES = new Set(["product", "customer", "sale", "bill", "receipt", "table", "kot"]);
 const BILL_LOCK_THRESHOLD = 5;
@@ -78,6 +79,70 @@ function applyAuthVisibility() {
   }
 }
 
+function escapeXml(str) {
+  return String(str || "")
+    .replace(/&/g, "&")
+    .replace(/</g, "<")
+    .replace(/>/g, ">")
+    .replace(/"/g, """);
+}
+
+function escapeAttr(str) {
+  return String(str || "")
+    .replace(/&/g, "&")
+    .replace(/"/g, """)
+    .replace(/</g, "<")
+    .replace(/>/g, ">");
+}
+
+function resolveProductImageSrc(prod) {
+  const raw = String(prod?.image_base64 || prod?.imageBase64 || "").trim();
+  if (!raw) return "";
+  if (raw.startsWith("data:image/")) return raw;
+  return `data:image/jpeg;base64,${raw}`;
+}
+
+function setProductImagePreview(src) {
+  const img = document.getElementById("prodImagePreview");
+  if (!img) return;
+  if (src) {
+    img.src = src;
+    img.style.display = "block";
+  } else {
+    img.src = "";
+    img.style.display = "none";
+  }
+}
+
+function compressImageFileToDataUrl(file, maxSize = 256, quality = 0.78) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Could not read image file."));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("Invalid image format."));
+      img.onload = () => {
+        let { width, height } = img;
+        if (width > height && width > maxSize) {
+          height = Math.round((height * maxSize) / width);
+          width = maxSize;
+        } else if (height >= width && height > maxSize) {
+          width = Math.round((width * maxSize) / height);
+          height = maxSize;
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, width);
+        canvas.height = Math.max(1, height);
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL("image/jpeg", quality));
+      };
+      img.src = String(reader.result || "");
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 // --- STATISTICS & STANDARD CHART RENDERERS (DONUT, RECTANGULAR BAR, CURVE) ---
 function parseSaleDateParts(sale) {
   const raw = String(sale?.date || sale?.created_at || "").slice(0, 10);
@@ -110,14 +175,6 @@ function extractSaleItems(sale) {
   const fallbackTotal = Number(sale.total || 0);
   const fallbackName = String(sale.productName || "Bill Item").trim() || "Bill Item";
   return [{ name: fallbackName, qty: fallbackQty, amount: fallbackTotal }];
-}
-
-function escapeXml(str) {
-  return String(str || "")
-    .replace(/&/g, "&")
-    .replace(/</g, "<")
-    .replace(/>/g, ">")
-    .replace(/"/g, """);
 }
 
 function renderDonutChart(container, series) {
@@ -358,7 +415,6 @@ function renderStatisticsDashboard() {
     document.getElementById("dailyStatMonth").dataset.initialized = "1";
   }
 
-  // Top KPIs
   const totalRevenue = sales.reduce((sum, s) => sum + Number(s.total || 0), 0);
   const todayRevenue = sales
     .filter((s) => parseSaleDateParts(s).isoDate === todayIso)
@@ -396,7 +452,6 @@ function renderStatisticsDashboard() {
     `;
   }
 
-  // 1. Item-Wise Statistics (Month & Year Dropdowns)
   const selItemMonth = document.getElementById("itemStatMonth")?.value || "ALL";
   const selItemYear = document.getElementById("itemStatYear")?.value || "ALL";
   const itemMap = new Map();
@@ -436,7 +491,6 @@ function renderStatisticsDashboard() {
       : `<tr><td colspan="4" class="muted">No item sales for this filter.</td></tr>`;
   }
 
-  // 2. Daily Summary (Month & Year Dropdowns)
   const selDailyMonth = document.getElementById("dailyStatMonth")?.value || currentMonth;
   const selDailyYear = document.getElementById("dailyStatYear")?.value || currentYear;
   const dailyMap = new Map();
@@ -468,7 +522,6 @@ function renderStatisticsDashboard() {
       : `<tr><td colspan="3" class="muted">No daily sales in ${selDailyMonth}/${selDailyYear}.</td></tr>`;
   }
 
-  // 3. Monthly Summary (Year Dropdown)
   const selMonthlyYear = document.getElementById("monthlyStatYear")?.value || currentYear;
   const monthlyRows = MONTH_NAMES.map((mName, idx) => {
     const mKey = String(idx + 1).padStart(2, "0");
@@ -498,7 +551,6 @@ function renderStatisticsDashboard() {
       .join("");
   }
 
-  // 4. Yearly Summary
   const yearlyMap = new Map();
   for (const s of sales) {
     const p = parseSaleDateParts(s);
@@ -792,8 +844,8 @@ function renderTablesGrid() {
     const card = document.createElement("div");
     card.className = `table-card ${isActive ? "active" : "empty"} ${isSel ? "selected" : ""}`;
     card.innerHTML = `
-      <div style="font-weight:700;font-size:15px;">${tbl.table_name}</div>
-      <span class="badge ${isActive ? "active" : "empty"}">${tbl.status}</span>
+      <div style="font-weight:700;font-size:15px;">${escapeXml(tbl.table_name)}</div>
+      <span class="badge ${isActive ? "active" : "empty"}">${escapeXml(tbl.status)}</span>
       <div style="font-size:12px;color:#475569;">${isActive ? "Tap: Add More / Bill" : "Tap to start order"}</div>
     `;
     card.addEventListener("click", () => onTouchTable(tbl));
@@ -811,7 +863,7 @@ function renderBillingBox() {
     subtotal += lineTotal;
     const tr = document.createElement("tr");
     tr.innerHTML = `
-      <td>${line.name}</td>
+      <td>${escapeXml(line.name)}</td>
       <td>${line.qty}</td>
       <td>${Number(line.price || 0).toFixed(2)}</td>
       <td>${lineTotal.toFixed(2)}</td>
@@ -835,10 +887,12 @@ function renderPosTiles() {
   container.innerHTML = "";
   for (const p of state.products || []) {
     if (q && !p.name.toLowerCase().includes(q)) continue;
+    const imgSrc = resolveProductImageSrc(p);
     const tile = document.createElement("div");
     tile.className = "tile";
     tile.innerHTML = `
-      <div style="font-weight:700;">${p.name}</div>
+      ${imgSrc ? `<img class="tile-img" src="${escapeAttr(imgSrc)}" alt="${escapeAttr(p.name)}" />` : ""}
+      <div style="font-weight:700;">${escapeXml(p.name)}</div>
       <div style="margin-top:6px;">${Number(p.salePrice || 0).toFixed(2)}</div>
       <div style="font-size:11px;opacity:0.9;margin-top:4px;">Stock: ${Number(p.stock || 0)}</div>
     `;
@@ -965,44 +1019,47 @@ function renderAll() {
   renderStatisticsDashboard();
 
   quickBillProduct.innerHTML = state.products
-    .map((p, idx) => `<option value="${idx}">${p.name} (${Number(p.salePrice || 0).toFixed(2)})</option>`)
+    .map((p, idx) => `<option value="${idx}">${escapeXml(p.name)} (${Number(p.salePrice || 0).toFixed(2)})</option>`)
     .join("");
 
   tblProducts.innerHTML = state.products
-    .map(
-      (p) =>
-        `<tr><td>${p.sku || "-"}</td><td>${p.name}</td><td>${Number(p.purchasePrice || 0).toFixed(2)}</td><td>${Number(p.salePrice || 0).toFixed(2)}</td><td>${p.stock}</td></tr>`
-    )
+    .map((p) => {
+      const imgSrc = resolveProductImageSrc(p);
+      const imgCell = imgSrc
+        ? `<img class="prod-thumb" src="${escapeAttr(imgSrc)}" alt="${escapeAttr(p.name)}" />`
+        : `<span class="muted">-</span>`;
+      return `<tr><td>${imgCell}</td><td>${escapeXml(p.sku || "-")}</td><td>${escapeXml(p.name)}</td><td>${Number(p.purchasePrice || 0).toFixed(2)}</td><td>${Number(p.salePrice || 0).toFixed(2)}</td><td>${p.stock}</td></tr>`;
+    })
     .join("");
 
   purchProduct.innerHTML = state.products
-    .map((p) => `<option value="${p.id}">${p.name} (Stock: ${p.stock})</option>`)
+    .map((p) => `<option value="${escapeAttr(p.id)}">${escapeXml(p.name)} (Stock: ${p.stock})</option>`)
     .join("");
   if (prevPurchProdId && state.products.some((p) => p.id === prevPurchProdId)) {
     purchProduct.value = prevPurchProdId;
   }
 
   tblCustomers.innerHTML = state.customers
-    .map((c) => `<tr><td>${c.name}</td><td>${c.phone}</td><td>${c.address}</td></tr>`)
+    .map((c) => `<tr><td>${escapeXml(c.name)}</td><td>${escapeXml(c.phone)}</td><td>${escapeXml(c.address)}</td></tr>`)
     .join("");
 
   tblSales.innerHTML = state.sales
     .slice()
     .reverse()
-    .map((s) => `<tr><td>${s.receiptNo}</td><td>${s.customerName}</td><td>${Number(s.total || 0).toFixed(2)}</td><td>${s.date}</td></tr>`)
+    .map((s) => `<tr><td>${escapeXml(s.receiptNo)}</td><td>${escapeXml(s.customerName)}</td><td>${Number(s.total || 0).toFixed(2)}</td><td>${escapeXml(s.date)}</td></tr>`)
     .join("");
 
   srSaleSelect.innerHTML = state.sales
     .slice()
     .reverse()
-    .map((s) => `<option value="${s.id}">${s.receiptNo} - ${Number(s.total || 0).toFixed(2)}</option>`)
+    .map((s) => `<option value="${escapeAttr(s.id)}">${escapeXml(s.receiptNo)} - ${Number(s.total || 0).toFixed(2)}</option>`)
     .join("");
   if (prevSrId && state.sales.some((s) => s.id === prevSrId)) srSaleSelect.value = prevSrId;
 
   receiptSaleSelect.innerHTML = state.sales
     .slice()
     .reverse()
-    .map((s) => `<option value="${s.id}">${s.receiptNo} (${s.date})</option>`)
+    .map((s) => `<option value="${escapeAttr(s.id)}">${escapeXml(s.receiptNo)} (${escapeXml(s.date)})</option>`)
     .join("");
   if (prevReceiptId && state.sales.some((s) => s.id === prevReceiptId)) {
     receiptSaleSelect.value = prevReceiptId;
@@ -1013,32 +1070,32 @@ function renderAll() {
   tblSaleReturns.innerHTML = state.saleReturns
     .slice()
     .reverse()
-    .map((r) => `<tr><td>${r.id}</td><td>${r.receiptNo}</td><td>${Number(r.refundAmount || 0).toFixed(2)}</td><td>${r.date}</td></tr>`)
+    .map((r) => `<tr><td>${escapeXml(r.id)}</td><td>${escapeXml(r.receiptNo)}</td><td>${Number(r.refundAmount || 0).toFixed(2)}</td><td>${escapeXml(r.date)}</td></tr>`)
     .join("");
 
   tblPurchases.innerHTML = state.purchases
     .slice()
     .reverse()
-    .map((p) => `<tr><td>${p.id}</td><td>${p.supplier}</td><td>${p.productName}</td><td>${p.qty}</td><td>${Number(p.total || 0).toFixed(2)}</td></tr>`)
+    .map((p) => `<tr><td>${escapeXml(p.id)}</td><td>${escapeXml(p.supplier)}</td><td>${escapeXml(p.productName)}</td><td>${p.qty}</td><td>${Number(p.total || 0).toFixed(2)}</td></tr>`)
     .join("");
 
   prPurchaseSelect.innerHTML = state.purchases
     .slice()
     .reverse()
-    .map((p) => `<option value="${p.id}">${p.id} - ${p.productName} (Qty: ${p.qty})</option>`)
+    .map((p) => `<option value="${escapeAttr(p.id)}">${escapeXml(p.id)} - ${escapeXml(p.productName)} (Qty: ${p.qty})</option>`)
     .join("");
   if (prevPrId && state.purchases.some((p) => p.id === prevPrId)) prPurchaseSelect.value = prevPrId;
 
   tblPurchaseReturns.innerHTML = state.purchaseReturns
     .slice()
     .reverse()
-    .map((r) => `<tr><td>${r.id}</td><td>${r.purchaseId}</td><td>${r.qty}</td><td>${r.date}</td></tr>`)
+    .map((r) => `<tr><td>${escapeXml(r.id)}</td><td>${escapeXml(r.purchaseId)}</td><td>${r.qty}</td><td>${escapeXml(r.date)}</td></tr>`)
     .join("");
 
   tblExpenses.innerHTML = (state.expenses || [])
     .slice()
     .reverse()
-    .map((e) => `<tr><td>${e.title}</td><td>${e.category}</td><td>${Number(e.amount || 0).toFixed(2)}</td><td>${e.date}</td></tr>`)
+    .map((e) => `<tr><td>${escapeXml(e.title)}</td><td>${escapeXml(e.category)}</td><td>${Number(e.amount || 0).toFixed(2)}</td><td>${escapeXml(e.date)}</td></tr>`)
     .join("");
 
   renderReceipt();
@@ -1055,10 +1112,33 @@ async function triggerPrint(receiptObj, forceMode = null) {
   return res;
 }
 
-// Statistics filter dropdown listeners
 ["itemStatMonth", "itemStatYear", "dailyStatMonth", "dailyStatYear", "monthlyStatYear"].forEach((id) => {
   const el = document.getElementById(id);
   if (el) el.addEventListener("change", renderStatisticsDashboard);
+});
+
+prodImageFile.addEventListener("change", async (e) => {
+  const file = e.target.files && e.target.files[0];
+  if (!file) {
+    pendingProductImageBase64 = "";
+    setProductImagePreview("");
+    return;
+  }
+  try {
+    const dataUrl = await compressImageFileToDataUrl(file, 256, 0.78);
+    pendingProductImageBase64 = dataUrl;
+    setProductImagePreview(dataUrl);
+  } catch (err) {
+    pendingProductImageBase64 = "";
+    setProductImagePreview("");
+    showNotice(err.message || "Failed to load product image");
+  }
+});
+
+btnClearProdImage.addEventListener("click", () => {
+  pendingProductImageBase64 = "";
+  prodImageFile.value = "";
+  setProductImagePreview("");
 });
 
 btnUnlockApp.addEventListener("click", async () => {
@@ -1405,11 +1485,15 @@ btnAddProduct.addEventListener("click", async () => {
     name,
     purchasePrice: Number(prodBuy.value || 0),
     salePrice: Number(prodSell.value || 0),
-    stock: Number(prodStock.value || 0)
+    stock: Number(prodStock.value || 0),
+    image_base64: pendingProductImageBase64 || ""
   };
   state.products.push(prod);
   enqueueSync("product", prod);
   prodName.value = prodSku.value = prodBuy.value = prodSell.value = prodStock.value = "";
+  prodImageFile.value = "";
+  pendingProductImageBase64 = "";
+  setProductImagePreview("");
   await persist();
   showNotice(`Added ${prod.name} — Products, Dashboard, Billing, Purchase & Report updated`);
 });
