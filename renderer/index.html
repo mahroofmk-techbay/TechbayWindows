@@ -82,13 +82,13 @@
     .app { display: none; min-height: 100vh; }
     .app.active { display: flex; }
     .sidebar {
-      width: 230px;
+      width: 235px;
       background: #0f172a;
       color: #fff;
       display: flex;
       flex-direction: column;
       padding: 16px 10px;
-      gap: 6px;
+      gap: 5px;
       flex-shrink: 0;
     }
     .brand { font-size: 18px; font-weight: 700; padding: 6px 12px 14px; border-bottom: 1px solid #1e293b; }
@@ -98,7 +98,7 @@
       background: #1e293b;
       padding: 6px 10px;
       border-radius: 6px;
-      margin: 4px 2px 8px;
+      margin: 4px 2px 6px;
       word-break: break-word;
     }
     .role-badge {
@@ -111,7 +111,7 @@
     }
     .nav-btn {
       background: transparent; color: #cbd5e1; border: none; text-align: left;
-      padding: 10px 12px; border-radius: 6px; cursor: pointer; font-size: 14px;
+      padding: 9px 12px; border-radius: 6px; cursor: pointer; font-size: 14px;
     }
     .nav-btn:hover { background: #1e293b; color: #fff; }
     .nav-btn.active { background: #2563eb; color: #fff; font-weight: 600; }
@@ -141,8 +141,8 @@
       background: #fff; border: 1px solid #e2e8f0; border-radius: 8px;
       padding: 16px; margin-bottom: 16px;
     }
-    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
-    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
     .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
     .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
     input, select, textarea {
@@ -155,23 +155,80 @@
     button:hover { background: #1d4ed8; }
     button.secondary { background: #475569; }
     button.secondary:hover { background: #334155; }
+    button.warning { background: #d97706; }
+    button.warning:hover { background: #b45309; }
+    button.success { background: #16a34a; }
+    button.success:hover { background: #15803d; }
     button.danger { background: #dc2626; }
+    button.danger:hover { background: #b91c1c; }
     table { width: 100%; border-collapse: collapse; margin-top: 10px; }
     th, td { border-bottom: 1px solid #e2e8f0; padding: 8px 10px; text-align: left; font-size: 13px; vertical-align: middle; }
     th { background: #f8fafc; font-weight: 600; }
-    .pos-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-top: 12px; }
+
+    /* Supermarket Sale Split Layout */
+    .sale-layout {
+      display: grid;
+      grid-template-columns: 1.45fr 1fr;
+      gap: 16px;
+      align-items: start;
+    }
+    @media (max-width: 980px) {
+      .sale-layout { grid-template-columns: 1fr; }
+    }
+    .barcode-scan-bar {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      background: #eff6ff;
+      border: 1.5px solid #93c5fd;
+      border-radius: 8px;
+      padding: 10px 12px;
+      margin-bottom: 12px;
+    }
+    .barcode-scan-bar input {
+      flex: 1;
+      border-color: #60a5fa;
+      font-weight: 600;
+      background: #ffffff;
+    }
+    .qty-stepper {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .qty-stepper button {
+      padding: 3px 8px;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .qty-stepper span {
+      min-width: 24px;
+      text-align: center;
+      font-weight: 600;
+    }
+    .draft-badge {
+      display: inline-block;
+      background: #fef3c7;
+      color: #92400e;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+    }
+
+    .pos-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(145px, 1fr)); gap: 10px; margin-top: 12px; }
     .tile {
-      border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px; background: #eff6ff;
+      border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px; background: #eff6ff;
       cursor: pointer; text-align: center;
     }
     .tile:hover { background: #dbeafe; }
     .tile-img {
-      width: 68px;
-      height: 68px;
+      width: 64px;
+      height: 64px;
       object-fit: cover;
       border-radius: 6px;
       display: block;
-      margin: 0 auto 8px;
+      margin: 0 auto 6px;
       border: 1px solid #bfdbfe;
       background: #ffffff;
     }
@@ -317,7 +374,7 @@
   </style>
 </head>
 <body>
-  <!-- Lock Screen (5-bill threshold or annual bill date anniversary) -->
+  <!-- Lock Screen -->
   <div id="appLockOverlay">
     <div class="lock-card">
       <h2>Techbay POS Locked</h2>
@@ -333,13 +390,13 @@
   <div id="authGate">
     <div class="auth-card">
       <h2>Techbay POS Login</h2>
-      <p>Enter your Client ID, Access Key, and login role or branch ID.</p>
+      <p>Sign in as Owner (all branches) or Branch User (assigned branch only).</p>
 
       <label for="authClientId">Client ID</label>
-      <input id="authClientId" type="text" placeholder="e.g. CLIENT_001 or premium@techbay" autocomplete="username" />
+      <input id="authClientId" type="text" placeholder="e.g. premium@techbay" autocomplete="username" />
 
-      <label for="authAccessKey">Access Key / Password</label>
-      <input id="authAccessKey" type="password" placeholder="Enter client access key or password" autocomplete="current-password" />
+      <label for="authAccessKey">Client Access Key</label>
+      <input id="authAccessKey" type="password" placeholder="Enter client access key" autocomplete="current-password" />
 
       <label for="authLoginRole">Login Role</label>
       <select id="authLoginRole">
@@ -348,11 +405,14 @@
       </select>
 
       <div id="authBranchFields" style="display:none;">
-        <label for="authUsername">Branch Username</label>
-        <input id="authUsername" type="text" placeholder="e.g. br01_cashier" autocomplete="off" />
-
         <label for="authBranchId">Assigned Branch ID</label>
         <input id="authBranchId" type="text" placeholder="e.g. BR_01" autocomplete="off" />
+
+        <label for="authUsername">Branch Username</label>
+        <input id="authUsername" type="text" placeholder="e.g. br01_manager" autocomplete="off" />
+
+        <label for="authBranchPassword">Branch Password (if set)</label>
+        <input id="authBranchPassword" type="password" placeholder="Enter branch user password" autocomplete="off" />
       </div>
 
       <button id="btnAuthorizeClient" type="button">Authorize & Open POS</button>
@@ -365,7 +425,8 @@
       <div class="brand">Techbay POS</div>
       <div class="client-badge" id="activeClientLabel">Client: -</div>
       <div class="role-badge" id="activeRoleBadge">Role: Owner</div>
-      <button class="nav-btn active" data-tab="tab-tables">Tables & Billing</button>
+      <button class="nav-btn active" data-tab="tab-sale">Sale</button>
+      <button class="nav-btn" data-tab="tab-tables">Tables & Billing</button>
       <button class="nav-btn" data-tab="tab-dashboard">Dashboard (Statistics)</button>
       <button class="nav-btn" data-tab="tab-products">Products</button>
       <button class="nav-btn" data-tab="tab-customers">Customers</button>
@@ -381,13 +442,13 @@
       <div class="sync-box">
         <button id="btnSyncCloud" style="width:100%;">Sync Now</button>
         <div id="syncStatus" class="muted" style="color:#94a3b8;margin-top:6px;">Idle</div>
-        <button id="btnLogoutClient" class="secondary" style="width:100%;margin-top:8px;">Lock / Switch Client</button>
+        <button id="btnLogoutClient" class="secondary" style="width:100%;margin-top:8px;">Lock / Switch User</button>
       </div>
     </aside>
 
     <div class="main">
       <header class="topbar">
-        <strong id="headerTitle">Tables & Billing</strong>
+        <strong id="headerTitle">Sale</strong>
         <div class="topbar-right">
           <div id="ownerBranchSwitcherWrap" style="display:none;" class="row">
             <label for="topBranchSelect" class="muted">Active Branch:</label>
@@ -399,8 +460,119 @@
       </header>
 
       <main class="content">
+        <!-- SALE (SUPERMARKET COUNTER BILLING, BARCODE SCAN & DRAFTS) -->
+        <section id="tab-sale" class="panel active">
+          <div class="sale-layout">
+            <!-- Left: Supermarket Billing Cart -->
+            <div class="card">
+              <div class="row" style="justify-content:space-between;margin-bottom:10px;">
+                <div>
+                  <h3 style="margin:0;">Counter Sale</h3>
+                  <span id="saleActiveDraftBadge" class="draft-badge" style="display:none;">Editing Draft</span>
+                </div>
+                <button id="btnNewSaleCart" type="button" class="secondary">New / Clear Cart</button>
+              </div>
+
+              <!-- Barcode Scanner Input -->
+              <div class="barcode-scan-bar">
+                <span style="font-size:13px;font-weight:700;color:#1e3a8a;">Barcode:</span>
+                <input
+                  id="saleBarcodeInput"
+                  type="text"
+                  placeholder="Scan barcode or type code & press Enter..."
+                  autocomplete="off"
+                />
+                <button id="btnScanBarcodeAdd" type="button">Scan / Add</button>
+              </div>
+
+              <!-- Product Dropdown Selector -->
+              <div class="row" style="margin-bottom:10px;">
+                <select id="saleProductSelect" style="flex:1;min-width:200px;"></select>
+                <input id="saleProductQty" type="number" min="1" step="1" value="1" style="width:78px;" />
+                <button id="btnSaleDropdownAdd" type="button">+ Add Item</button>
+              </div>
+
+              <table>
+                <thead>
+                  <tr>
+                    <th>Barcode / SKU</th>
+                    <th>Item</th>
+                    <th>Qty</th>
+                    <th>Rate</th>
+                    <th>Total</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="saleCartBody"></tbody>
+              </table>
+
+              <div class="grid-3" style="margin-top:14px;">
+                <div>
+                  <label class="muted">Saved Customer</label>
+                  <select id="saleCustomerSelect" style="width:100%;margin-top:4px;"></select>
+                </div>
+                <div>
+                  <label class="muted">Customer Name</label>
+                  <input id="saleCustomerName" placeholder="Walk-in / Customer Name" style="width:100%;margin-top:4px;" />
+                </div>
+                <div>
+                  <label class="muted">Payment Method</label>
+                  <select id="salePaymentMethod" style="width:100%;margin-top:4px;">
+                    <option value="Cash">Cash</option>
+                    <option value="UPI">UPI</option>
+                    <option value="Card">Card</option>
+                    <option value="Credit">Credit</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="row" style="justify-content:space-between;margin-top:14px;padding-top:12px;border-top:1px solid #e2e8f0;">
+                <div class="row">
+                  <label class="muted" for="saleDiscountInput">Discount:</label>
+                  <input id="saleDiscountInput" type="number" min="0" step="0.01" value="0" style="width:96px;" />
+                  <strong id="saleGrandTotal" style="font-size:20px;color:#0f172a;margin-left:8px;">Total: 0.00</strong>
+                </div>
+                <div class="row">
+                  <button id="btnSaveSaleDraft" type="button" class="warning">Save Draft</button>
+                  <button id="btnCompleteSaleBill" type="button" class="success">Complete & Print Bill</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right: Quick Product Grid + Saved Draft Bills -->
+            <div>
+              <div class="card">
+                <div class="row" style="justify-content:space-between;">
+                  <h3 style="margin:0;">Quick Products</h3>
+                  <input id="saleProductSearch" placeholder="Search name / barcode..." style="width:190px;" />
+                </div>
+                <div id="saleProductTiles" class="pos-grid"></div>
+              </div>
+
+              <div class="card">
+                <div class="row" style="justify-content:space-between;">
+                  <h3 style="margin:0;">Saved Draft Bills</h3>
+                  <span id="saleDraftCount" class="muted">0 drafts</span>
+                </div>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Draft ID</th>
+                      <th>Customer</th>
+                      <th>Items</th>
+                      <th>Total</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tblSaleDrafts"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <!-- TABLES & BILLING -->
-        <section id="tab-tables" class="panel active">
+        <section id="tab-tables" class="panel">
           <div class="grid-2">
             <div class="card">
               <div class="row" style="justify-content:space-between;">
@@ -465,7 +637,6 @@
 
         <!-- DASHBOARD (STATISTICS) -->
         <section id="tab-dashboard" class="panel">
-          <!-- Top Overview KPIs -->
           <div class="card">
             <div class="section-header">
               <h3>Statistics Overview</h3>
@@ -474,7 +645,6 @@
             <div class="grid-4" id="statsKpiGrid"></div>
           </div>
 
-          <!-- 1. Item-Wise Statistics (Month & Year Dropdowns + Donut & Rectangular Bar) -->
           <div class="card">
             <div class="section-header">
               <h3>1. Item-Wise Sales Statistics</h3>
@@ -519,7 +689,6 @@
             </table>
           </div>
 
-          <!-- 2. Daily Summary (Month Dropdown + Curve & Rectangular Bar) -->
           <div class="card">
             <div class="section-header">
               <h3>2. Daily Sales Summary</h3>
@@ -563,7 +732,6 @@
             </table>
           </div>
 
-          <!-- 3. Monthly Summary (Year Dropdown + Rectangular Bar & Curve) -->
           <div class="card">
             <div class="section-header">
               <h3>3. Monthly Sales Summary</h3>
@@ -592,7 +760,6 @@
             </table>
           </div>
 
-          <!-- 4. Yearly Summary (Rectangular Bar, Donut & Curve) -->
           <div class="card">
             <div class="section-header">
               <h3>4. Yearly Sales Summary</h3>
@@ -622,7 +789,6 @@
             </table>
           </div>
 
-          <!-- Quick POS Grid (Preserved for fast item tapping) -->
           <div class="card">
             <div class="row" style="justify-content:space-between;">
               <h3 style="margin:0;">Quick POS Product Grid</h3>
@@ -634,38 +800,79 @@
           </div>
         </section>
 
-        <!-- PRODUCTS -->
+        <!-- PRODUCTS (BRANCH-SCOPED + BARCODE & BARCODE IMAGE UPLOAD) -->
         <section id="tab-products" class="panel">
           <div class="card">
-            <h3>Add Product</h3>
-            <div class="grid-3">
-              <input id="prodSku" placeholder="SKU / Code" />
-              <input id="prodName" placeholder="Product Name" />
-              <input id="prodBuy" type="number" step="0.01" placeholder="Purchase Price" />
-              <input id="prodSell" type="number" step="0.01" placeholder="Sale Price" />
-              <input id="prodStock" type="number" step="1" placeholder="Opening Stock" />
+            <div class="row" style="justify-content:space-between;">
+              <h3 style="margin:0;">Add Product</h3>
+              <span id="prodBranchScopeHint" class="muted"></span>
+            </div>
+            <div class="grid-3" style="margin-top:10px;">
               <div>
-                <input id="prodImageFile" type="file" accept="image/*" style="width:100%;" />
+                <label class="muted">Barcode (Scan or Enter)</label>
+                <input id="prodBarcode" placeholder="e.g. 8901234567890" style="width:100%;margin-top:4px;" />
+              </div>
+              <div>
+                <label class="muted">SKU / Internal Code</label>
+                <input id="prodSku" placeholder="SKU / Code" style="width:100%;margin-top:4px;" />
+              </div>
+              <div>
+                <label class="muted">Product Name</label>
+                <input id="prodName" placeholder="Product Name" style="width:100%;margin-top:4px;" />
+              </div>
+              <div>
+                <label class="muted">Purchase Price</label>
+                <input id="prodBuy" type="number" step="0.01" placeholder="Purchase Price" style="width:100%;margin-top:4px;" />
+              </div>
+              <div>
+                <label class="muted">Sale Price</label>
+                <input id="prodSell" type="number" step="0.01" placeholder="Sale Price" style="width:100%;margin-top:4px;" />
+              </div>
+              <div>
+                <label class="muted">Opening Stock</label>
+                <input id="prodStock" type="number" step="1" placeholder="Opening Stock" style="width:100%;margin-top:4px;" />
+              </div>
+              <div>
+                <label class="muted">Product Image</label>
+                <input id="prodImageFile" type="file" accept="image/*" style="width:100%;margin-top:4px;" />
                 <div class="img-preview-box">
                   <img id="prodImagePreview" src="" alt="Preview" style="display:none;" />
-                  <button id="btnClearProdImage" type="button" class="secondary" style="padding:5px 10px;font-size:12px;">Clear Image</button>
+                  <button id="btnClearProdImage" type="button" class="secondary" style="padding:5px 10px;font-size:12px;">Clear</button>
+                </div>
+              </div>
+              <div>
+                <label class="muted">Upload Barcode Image (Auto-Reads Code)</label>
+                <input id="prodBarcodeImageFile" type="file" accept="image/*" style="width:100%;margin-top:4px;" />
+                <div class="img-preview-box">
+                  <img id="prodBarcodePreview" src="" alt="Barcode" style="display:none;" />
+                  <button id="btnClearBarcodeImage" type="button" class="secondary" style="padding:5px 10px;font-size:12px;">Clear</button>
                 </div>
               </div>
             </div>
             <div style="margin-top:12px;">
-              <button id="btnAddProduct" type="button">Save Product</button>
+              <button id="btnAddProduct" type="button">Save Product to Branch</button>
             </div>
           </div>
           <div class="card">
-            <h3>Product List</h3>
+            <h3>Branch Product List</h3>
             <table>
-              <thead><tr><th>Image</th><th>SKU</th><th>Name</th><th>Buy</th><th>Sell</th><th>Stock</th></tr></thead>
+              <thead>
+                <tr>
+                  <th>Image</th>
+                  <th>Barcode</th>
+                  <th>SKU</th>
+                  <th>Name</th>
+                  <th>Buy</th>
+                  <th>Sell</th>
+                  <th>Stock</th>
+                </tr>
+              </thead>
               <tbody id="tblProducts"></tbody>
             </table>
           </div>
         </section>
 
-        <!-- CUSTOMERS -->
+        <!-- CUSTOMERS (PUSH & PULL SUPABASE) -->
         <section id="tab-customers" class="panel">
           <div class="card">
             <h3>Add Customer</h3>
@@ -673,7 +880,7 @@
               <input id="custName" placeholder="Customer Name" />
               <input id="custPhone" placeholder="Phone" />
               <input id="custAddress" placeholder="Address" />
-              <button id="btnAddCustomer" type="button">Save Customer</button>
+              <button id="btnAddCustomer" type="button">Save & Sync Customer</button>
             </div>
           </div>
           <div class="card">
@@ -884,7 +1091,7 @@
           </div>
         </section>
 
-        <!-- SETUP -->
+        <!-- SETUP (COMPANY + OWNER BRANCHES & BRANCH CREDENTIALS) -->
         <section id="tab-setup" class="panel">
           <div class="card">
             <h3>Company & Receipt Header Setup</h3>
@@ -935,13 +1142,46 @@
             </div>
             <button id="btnSaveCompany" type="button" style="margin-top:12px;">Save Setup</button>
           </div>
+
+          <!-- Owner-Only Branch & Branch User Management -->
+          <div class="card" id="ownerBranchAdminCard" style="display:none;">
+            <h3>Branches & Branch User Credentials (Owner)</h3>
+            <p class="muted">Create branches under this Client ID and assign branch user logins.</p>
+
+            <div class="grid-3" style="margin-bottom:12px;">
+              <input id="newBranchId" placeholder="Branch ID (e.g. BR_CHEMNAD)" />
+              <input id="newBranchName" placeholder="Branch Name (e.g. Chemnad Branch)" />
+              <button id="btnCreateBranch" type="button">+ Add Branch</button>
+            </div>
+
+            <table>
+              <thead>
+                <tr><th>Branch ID</th><th>Branch Name</th><th>Status</th><th>Action</th></tr>
+              </thead>
+              <tbody id="tblSetupBranches"></tbody>
+            </table>
+
+            <h4 style="margin:18px 0 8px;">Assign Branch User Login</h4>
+            <div class="grid-4" style="margin-bottom:10px;">
+              <select id="newBranchUserBranchId"></select>
+              <input id="newBranchUsername" placeholder="Username (e.g. chemnad_mgr)" />
+              <input id="newBranchPassword" type="password" placeholder="Password" />
+              <button id="btnCreateBranchUser" type="button">+ Save Branch User</button>
+            </div>
+
+            <table>
+              <thead>
+                <tr><th>Branch ID</th><th>Username</th><th>Role</th><th>Status</th></tr>
+              </thead>
+              <tbody id="tblSetupBranchUsers"></tbody>
+            </table>
+          </div>
         </section>
       </main>
     </div>
   </div>
 
   <script>
-    // Toggle branch login fields when "Branch User" is selected in the login card
     (function initBranchLoginToggle() {
       const roleSelect = document.getElementById("authLoginRole");
       const branchFields = document.getElementById("authBranchFields");
