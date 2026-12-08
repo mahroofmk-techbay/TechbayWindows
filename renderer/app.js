@@ -4,7 +4,21 @@ let draftLines = [];
 let latestReceiptPayload = null;
 let pendingProductImageBase64 = "";
 
-const SYNCED_ENTITIES = new Set(["product", "customer", "sale", "bill", "receipt", "table", "kot"]);
+const SYNCED_ENTITIES = new Set([
+  "product",
+  "customer",
+  "sale",
+  "bill",
+  "receipt",
+  "table",
+  "kot",
+  "purchase",
+  "expense",
+  "sale_return",
+  "purchase_return",
+  "branch",
+  "branch_user"
+]);
 const BILL_LOCK_THRESHOLD = 5;
 const CHART_COLORS = ["#2563eb", "#0ea5e9", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#ec4899", "#14b8a6"];
 const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -18,25 +32,162 @@ function showNotice(msg) {
   }, 5000);
 }
 
+// --- MULTI-BRANCH SESSION & FILTER HELPERS ---
+function ensureBranchState() {
+  if (!state) return;
+  if (!state.auth || typeof state.auth !== "object") {
+    state.auth = {
+      authorized: false,
+      clientId: "",
+      clientName: "",
+      role: "owner",
+      username: "",
+      assignedBranchId: "",
+      activeBranchId: ""
+    };
+  }
+  if (!Array.isArray(state.branches)) state.branches = [];
+  if (!Array.isArray(state.branchUsers)) state.branchUsers = [];
+
+  const role = String(state.auth.role || "owner").toLowerCase() === "branch" ? "branch" : "owner";
+  state.auth.role = role;
+
+  if (role === "branch") {
+    const lockedBranch = String(state.auth.assignedBranchId || state.auth.activeBranchId || "").trim();
+    state.auth.assignedBranchId = lockedBranch;
+    state.auth.activeBranchId = lockedBranch;
+  } else {
+    state.auth.assignedBranchId = "";
+    const clientBranches = getClientBranches();
+    const currentActive = String(state.auth.activeBranchId || "").trim();
+    const validActive = clientBranches.some(
+      (b) => String(b.branch_id || b.id || b.sync_id) === currentActive
+    );
+    if (!validActive) {
+      const firstBranch = clientBranches[0];
+      state.auth.activeBranchId = firstBranch
+        ? String(firstBranch.branch_id || firstBranch.id || firstBranch.sync_id || "")
+        : "";
+    }
+  }
+}
+
+function getClientId() {
+  return String(state?.auth?.clientId || state?.company?.taxId || "").trim();
+}
+
+function getUserRole() {
+  return String(state?.auth?.role || "owner").toLowerCase() === "branch" ? "branch" : "owner";
+}
+
+function getActiveBranchId() {
+  ensureBranchState();
+  if (getUserRole() === "branch") {
+    return String(state?.auth?.assignedBranchId || "").trim();
+  }
+  return String(state?.auth?.activeBranchId || "").trim();
+}
+
+function getClientBranches() {
+  const cid = getClientId();
+  const list = Array.isArray(state?.branches) ? state.branches : [];
+  if (!cid) return list;
+  const matched = list.filter((b) => !b.client_id || String(b.client_id).trim() === cid);
+  return matched.length ? matched : list;
+}
+
+function getBranchDisplayName(branchId) {
+  const target = String(branchId || "").trim();
+  if (!target) return "All Branches";
+  const found = (state?.branches || []).find(
+    (b) => String(b.branch_id || b.id || b.sync_id || "").trim() === target
+  );
+  if (found) {
+    return String(found.branch_name || found.name || target).trim();
+  }
+  return target;
+}
+
+function stampBranchFields(record) {
+  if (!record || typeof record !== "object") return record;
+  const cid = getClientId();
+  const bid = getActiveBranchId();
+  if (cid && !record.client_id) record.client_id = cid;
+  if (bid) {
+    record.branch_id = bid;
+  } else if (!record.branch_id) {
+    record.branch_id = "";
+  }
+  return record;
+}
+
+function matchesActiveBranch(record) {
+  const cid = getClientId();
+  if (cid && record?.client_id && String(record.client_id).trim() !== cid) {
+    return false;
+  }
+  const activeBid = getActiveBranchId();
+  if (!activeBid) return true;
+  const recBid = String(record?.branch_id || record?.branchId || "").trim();
+  if (!recBid) return getUserRole() === "owner";
+  return recBid === activeBid;
+}
+
+function getScopedProducts() {
+  return (state?.products || []).filter(matchesActiveBranch);
+}
+
+function getScopedSales() {
+  return (state?.sales || []).filter(matchesActiveBranch);
+}
+
+function getScopedPurchases() {
+  return (state?.purchases || []).filter(matchesActiveBranch);
+}
+
+function getScopedPurchaseReturns() {
+  return (state?.purchaseReturns || []).filter(matchesActiveBranch);
+}
+
+function getScopedExpenses() {
+  return (state?.expenses || []).filter(matchesActiveBranch);
+}
+
+function getScopedSaleReturns() {
+  return (state?.saleReturns || []).filter(matchesActiveBranch);
+}
+
+function getScopedTables() {
+  return (state?.tables || []).filter(matchesActiveBranch);
+}
+
+function getScopedKots() {
+  return (state?.kots || []).filter(matchesActiveBranch);
+}
+
 function enqueueSync(entity, payload) {
   const cleanEntity = String(entity || "").toLowerCase();
   if (!SYNCED_ENTITIES.has(cleanEntity)) return;
+  const stamped = stampBranchFields({ ...payload });
   if (!Array.isArray(state.syncQueue)) state.syncQueue = [];
   state.syncQueue.push({
     id: `${cleanEntity}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     entity: cleanEntity,
-    payload,
+    payload: stamped,
     createdAt: new Date().toISOString()
   });
 }
 
 async function persist() {
+  ensureBranchState();
   state = await window.posApi.saveAll(state);
+  ensureBranchState();
   renderAll();
 }
 
 async function reloadAndRefreshAll() {
   state = await window.posApi.getAll();
+  ensureBranchState();
   await populatePrinterDropdown();
   renderAll();
 }
@@ -64,6 +215,54 @@ function showTab(tabId) {
   renderAll();
 }
 
+function renderBranchHeaderControls() {
+  const role = getUserRole();
+  const activeBranchId = getActiveBranchId();
+  const roleBadge = document.getElementById("activeRoleBadge");
+  const switcherWrap = document.getElementById("ownerBranchSwitcherWrap");
+  const branchSelect = document.getElementById("topBranchSelect");
+  const fixedBadge = document.getElementById("fixedBranchBadge");
+
+  if (roleBadge) {
+    roleBadge.textContent =
+      role === "branch"
+        ? `Role: Branch (${getBranchDisplayName(activeBranchId)})`
+        : "Role: Owner";
+  }
+
+  if (role === "branch") {
+    if (switcherWrap) switcherWrap.style.display = "none";
+    if (fixedBadge) {
+      fixedBadge.style.display = "inline-block";
+      fixedBadge.textContent = `Branch: ${getBranchDisplayName(activeBranchId)} (${activeBranchId || "LOCKED"})`;
+    }
+    return;
+  }
+
+  if (fixedBadge) fixedBadge.style.display = "none";
+  if (switcherWrap) switcherWrap.style.display = "flex";
+  if (!branchSelect) return;
+
+  const branches = getClientBranches();
+  const opts = [];
+  if (!branches.length) {
+    opts.push(`<option value="">Default Branch</option>`);
+  } else {
+    for (const b of branches) {
+      const bid = String(b.branch_id || b.id || b.sync_id || "").trim();
+      const bname = String(b.branch_name || b.name || bid).trim();
+      opts.push(`<option value="${escapeAttr(bid)}">${escapeXml(bname)} (${escapeXml(bid)})</option>`);
+    }
+  }
+  branchSelect.innerHTML = opts.join("");
+  if (activeBranchId && Array.from(branchSelect.options).some((o) => o.value === activeBranchId)) {
+    branchSelect.value = activeBranchId;
+  } else if (branchSelect.options.length > 0) {
+    branchSelect.selectedIndex = 0;
+    state.auth.activeBranchId = branchSelect.value;
+  }
+}
+
 function applyAuthVisibility() {
   const isAuthed = Boolean(state && state.auth && state.auth.authorized);
   document.getElementById("authGate").style.display = isAuthed ? "none" : "flex";
@@ -76,6 +275,7 @@ function applyAuthVisibility() {
       ? `Client: ${state.auth.clientName} (${state.auth.clientId})`
       : `Client: ${state.auth.clientId}`;
     document.getElementById("activeClientLabel").textContent = label;
+    renderBranchHeaderControls();
   }
 }
 
@@ -402,13 +602,22 @@ function syncYearDropdowns(sales) {
 }
 
 function renderStatisticsDashboard() {
-  const sales = Array.isArray(state?.sales) ? state.sales : [];
+  const sales = getScopedSales();
+  const products = getScopedProducts();
   syncYearDropdowns(sales);
 
   const now = new Date();
   const currentMonth = String(now.getMonth() + 1).padStart(2, "0");
   const currentYear = String(now.getFullYear());
   const todayIso = now.toISOString().slice(0, 10);
+
+  const captionEl = document.getElementById("statsPeriodCaption");
+  if (captionEl) {
+    const activeBid = getActiveBranchId();
+    captionEl.textContent = activeBid
+      ? `Branch: ${getBranchDisplayName(activeBid)} (${activeBid})`
+      : "All branches analytics";
+  }
 
   if (document.getElementById("dailyStatMonth") && !document.getElementById("dailyStatMonth").dataset.initialized) {
     document.getElementById("dailyStatMonth").value = currentMonth;
@@ -447,7 +656,7 @@ function renderStatisticsDashboard() {
       <div class="kpi-card">
         <div class="kpi-label">Average Bill Value</div>
         <div class="kpi-value">${avgBill.toFixed(2)}</div>
-        <div class="kpi-sub">${(state.products || []).length} products</div>
+        <div class="kpi-sub">${products.length} products</div>
       </div>
     `;
   }
@@ -763,8 +972,9 @@ function deductSoldStock(lines) {
     if (soldQty <= 0) continue;
     const prod = state.products.find(
       (p) =>
-        (line.productId && p.id === line.productId) ||
-        p.name.trim().toLowerCase() === String(line.name || "").trim().toLowerCase()
+        matchesActiveBranch(p) &&
+        ((line.productId && p.id === line.productId) ||
+          p.name.trim().toLowerCase() === String(line.name || "").trim().toLowerCase())
     );
     if (prod) {
       prod.stock = Math.max(0, Number(prod.stock || 0) - soldQty);
@@ -831,7 +1041,7 @@ function addItemToDraft(prod, qty = 1) {
 }
 
 function renderTablesGrid() {
-  const tables = state.tables || [];
+  const tables = getScopedTables();
   const activeCount = tables.filter((t) => t.status === "ACTIVE").length;
   const emptyCount = tables.length - activeCount;
   document.getElementById("tableSummaryCount").textContent = `Active: ${activeCount} | Empty: ${emptyCount}`;
@@ -885,7 +1095,7 @@ function renderPosTiles() {
   const q = (document.getElementById("posSearch").value || "").trim().toLowerCase();
   const container = document.getElementById("posProductTiles");
   container.innerHTML = "";
-  for (const p of state.products || []) {
+  for (const p of getScopedProducts()) {
     if (q && !p.name.toLowerCase().includes(q)) continue;
     const imgSrc = resolveProductImageSrc(p);
     const tile = document.createElement("div");
@@ -913,7 +1123,9 @@ function getSaleReceiptLines(sale) {
 }
 
 function renderReceipt() {
-  const sale = state.sales.find((s) => s.id === receiptSaleSelect.value) || state.sales[state.sales.length - 1];
+  const scopedSales = getScopedSales();
+  const sale =
+    scopedSales.find((s) => s.id === receiptSaleSelect.value) || scopedSales[scopedSales.length - 1];
   if (!sale) {
     receiptPreview.textContent = "No sales recorded yet.";
     return;
@@ -935,37 +1147,128 @@ function renderReceipt() {
   receiptPreview.textContent = built.billText;
 }
 
+function renderBranchBreakdownReport(allSales) {
+  const section = document.getElementById("branchReportSection");
+  const tbody = document.getElementById("tblBranchReport");
+  if (!section || !tbody) return;
+
+  if (getUserRole() !== "owner") {
+    section.style.display = "none";
+    tbody.innerHTML = "";
+    return;
+  }
+
+  section.style.display = "block";
+  const map = new Map();
+
+  for (const b of getClientBranches()) {
+    const bid = String(b.branch_id || b.id || b.sync_id || "").trim();
+    if (bid) {
+      map.set(bid, {
+        branchId: bid,
+        branchName: String(b.branch_name || b.name || bid).trim(),
+        bills: 0,
+        cash: 0,
+        upi: 0,
+        creditDue: 0,
+        total: 0
+      });
+    }
+  }
+
+  for (const s of allSales || []) {
+    const bid = String(s.branch_id || s.branchId || "DEFAULT").trim() || "DEFAULT";
+    const row = map.get(bid) || {
+      branchId: bid,
+      branchName: getBranchDisplayName(bid),
+      bills: 0,
+      cash: 0,
+      upi: 0,
+      creditDue: 0,
+      total: 0
+    };
+    const amt = Number(s.total || 0);
+    const method = String(s.payment_method || "Cash").toLowerCase();
+    row.bills += 1;
+    row.total += amt;
+    if (method === "upi") row.upi += amt;
+    else if (method === "credit") row.creditDue += amt;
+    else row.cash += amt;
+    map.set(bid, row);
+  }
+
+  const rows = Array.from(map.values());
+  tbody.innerHTML = rows.length
+    ? rows
+        .map(
+          (r) => `
+          <tr>
+            <td>${escapeXml(r.branchName)} (${escapeXml(r.branchId)})</td>
+            <td>${r.bills}</td>
+            <td>${r.cash.toFixed(2)}</td>
+            <td>${r.upi.toFixed(2)}</td>
+            <td>${r.creditDue.toFixed(2)}</td>
+            <td><strong>${r.total.toFixed(2)}</strong></td>
+          </tr>
+        `
+        )
+        .join("")
+    : `<tr><td colspan="6" class="muted">No branch sales recorded yet.</td></tr>`;
+}
+
 function renderReport() {
-  const salesSum = state.sales.reduce((acc, s) => acc + Number(s.total || 0), 0);
-  const srSum = state.saleReturns.reduce((acc, r) => acc + Number(r.refundAmount || 0), 0);
-  const purchSum = state.purchases.reduce((acc, p) => acc + Number(p.total || 0), 0);
-  const prCount = (state.purchaseReturns || []).length;
-  const prQtySum = (state.purchaseReturns || []).reduce((acc, r) => acc + Number(r.qty || 0), 0);
-  const expSum = (state.expenses || []).reduce((acc, e) => acc + Number(e.amount || 0), 0);
-  const stockValue = (state.products || []).reduce(
+  const sales = getScopedSales();
+  const saleReturns = getScopedSaleReturns();
+  const purchases = getScopedPurchases();
+  const purchaseReturns = getScopedPurchaseReturns();
+  const expenses = getScopedExpenses();
+  const products = getScopedProducts();
+  const tables = getScopedTables();
+  const kots = getScopedKots();
+
+  const salesSum = sales.reduce((acc, s) => acc + Number(s.total || 0), 0);
+  const creditDueSum = sales
+    .filter((s) => String(s.payment_method || "").toLowerCase() === "credit")
+    .reduce((acc, s) => acc + Number(s.total || 0), 0);
+  const srSum = saleReturns.reduce((acc, r) => acc + Number(r.refundAmount || 0), 0);
+  const purchSum = purchases.reduce((acc, p) => acc + Number(p.total || 0), 0);
+  const prCount = purchaseReturns.length;
+  const prQtySum = purchaseReturns.reduce((acc, r) => acc + Number(r.qty || 0), 0);
+  const expSum = expenses.reduce((acc, e) => acc + Number(e.amount || 0), 0);
+  const stockValue = products.reduce(
     (acc, p) => acc + Number(p.stock || 0) * Number(p.purchasePrice || 0),
     0
   );
-  const activeTables = (state.tables || []).filter((t) => t.status === "ACTIVE").length;
-  const openKots = (state.kots || []).filter((k) => k.status === "ACTIVE").length;
+  const activeTables = tables.filter((t) => t.status === "ACTIVE").length;
+  const openKots = kots.filter((k) => k.status === "ACTIVE").length;
   const netSales = salesSum - srSum;
+  const cashInHand = netSales - creditDueSum - purchSum - expSum;
   const netAfterCosts = netSales - purchSum - expSum;
   const billsInCycle = Number(state.appLock?.billsGeneratedCount || 0);
+  const activeBranchId = getActiveBranchId();
+  const scopeLabel = activeBranchId
+    ? `${getBranchDisplayName(activeBranchId)} (${activeBranchId})`
+    : "All Branches";
 
   reportSummary.innerHTML = `
-    <p><strong>Total Bills / Receipts:</strong> ${state.sales.length}</p>
+    <p><strong>Report Scope:</strong> ${escapeXml(scopeLabel)}</p>
+    <p><strong>Total Bills / Receipts:</strong> ${sales.length}</p>
     <p><strong>Bills Since Last Unlock (Locks at ${BILL_LOCK_THRESHOLD}):</strong> ${billsInCycle} / ${BILL_LOCK_THRESHOLD}</p>
     <p><strong>Gross Sales:</strong> ${salesSum.toFixed(2)}</p>
+    <p><strong>Credit Due:</strong> ${creditDueSum.toFixed(2)}</p>
     <p><strong>Sale Returns:</strong> ${srSum.toFixed(2)}</p>
     <p><strong>Net Sales:</strong> ${netSales.toFixed(2)}</p>
     <p><strong>Active Tables / Open KOTs:</strong> ${activeTables} active tables | ${openKots} open KOTs</p>
-    <p><strong>Total Purchases (${state.purchases.length} entries):</strong> ${purchSum.toFixed(2)}</p>
+    <p><strong>Total Purchases (${purchases.length} entries):</strong> ${purchSum.toFixed(2)}</p>
     <p><strong>Purchase Returns (${prCount} entries / ${prQtySum.toFixed(2)} qty):</strong> ${prQtySum.toFixed(2)} units</p>
-    <p><strong>Total Expenses (${(state.expenses || []).length} entries):</strong> ${expSum.toFixed(2)}</p>
-    <p><strong>Inventory Cost Value (${state.products.length} products):</strong> ${stockValue.toFixed(2)}</p>
+    <p><strong>Total Expenses (${expenses.length} entries):</strong> ${expSum.toFixed(2)}</p>
+    <p><strong>Cash in Hand:</strong> ${cashInHand.toFixed(2)}</p>
+    <p><strong>Inventory Cost Value (${products.length} products):</strong> ${stockValue.toFixed(2)}</p>
     <p><strong>Net Cashflow (Net Sales - Purchases - Expenses):</strong> ${netAfterCosts.toFixed(2)}</p>
     <p><strong>Pending Cloud Sync Queue:</strong> ${state.syncQueue.length}</p>
   `;
+
+  renderBranchBreakdownReport(state.sales || []);
 }
 
 async function populatePrinterDropdown() {
@@ -983,6 +1286,7 @@ async function populatePrinterDropdown() {
 
 function renderAll() {
   if (!state) return;
+  ensureBranchState();
   applyAuthVisibility();
   applyLockScreenVisibility();
 
@@ -1013,16 +1317,23 @@ function renderAll() {
   const prevPrId = prPurchaseSelect.value;
   const prevPurchProdId = purchProduct.value;
 
+  const scopedProducts = getScopedProducts();
+  const scopedSales = getScopedSales();
+  const scopedPurchases = getScopedPurchases();
+  const scopedPurchaseReturns = getScopedPurchaseReturns();
+  const scopedExpenses = getScopedExpenses();
+  const scopedSaleReturns = getScopedSaleReturns();
+
   renderTablesGrid();
   renderBillingBox();
   renderPosTiles();
   renderStatisticsDashboard();
 
-  quickBillProduct.innerHTML = state.products
+  quickBillProduct.innerHTML = scopedProducts
     .map((p, idx) => `<option value="${idx}">${escapeXml(p.name)} (${Number(p.salePrice || 0).toFixed(2)})</option>`)
     .join("");
 
-  tblProducts.innerHTML = state.products
+  tblProducts.innerHTML = scopedProducts
     .map((p) => {
       const imgSrc = resolveProductImageSrc(p);
       const imgCell = imgSrc
@@ -1032,67 +1343,67 @@ function renderAll() {
     })
     .join("");
 
-  purchProduct.innerHTML = state.products
+  purchProduct.innerHTML = scopedProducts
     .map((p) => `<option value="${escapeAttr(p.id)}">${escapeXml(p.name)} (Stock: ${p.stock})</option>`)
     .join("");
-  if (prevPurchProdId && state.products.some((p) => p.id === prevPurchProdId)) {
+  if (prevPurchProdId && scopedProducts.some((p) => p.id === prevPurchProdId)) {
     purchProduct.value = prevPurchProdId;
   }
 
-  tblCustomers.innerHTML = state.customers
+  tblCustomers.innerHTML = (state.customers || [])
     .map((c) => `<tr><td>${escapeXml(c.name)}</td><td>${escapeXml(c.phone)}</td><td>${escapeXml(c.address)}</td></tr>`)
     .join("");
 
-  tblSales.innerHTML = state.sales
+  tblSales.innerHTML = scopedSales
     .slice()
     .reverse()
     .map((s) => `<tr><td>${escapeXml(s.receiptNo)}</td><td>${escapeXml(s.customerName)}</td><td>${Number(s.total || 0).toFixed(2)}</td><td>${escapeXml(s.date)}</td></tr>`)
     .join("");
 
-  srSaleSelect.innerHTML = state.sales
+  srSaleSelect.innerHTML = scopedSales
     .slice()
     .reverse()
     .map((s) => `<option value="${escapeAttr(s.id)}">${escapeXml(s.receiptNo)} - ${Number(s.total || 0).toFixed(2)}</option>`)
     .join("");
-  if (prevSrId && state.sales.some((s) => s.id === prevSrId)) srSaleSelect.value = prevSrId;
+  if (prevSrId && scopedSales.some((s) => s.id === prevSrId)) srSaleSelect.value = prevSrId;
 
-  receiptSaleSelect.innerHTML = state.sales
+  receiptSaleSelect.innerHTML = scopedSales
     .slice()
     .reverse()
     .map((s) => `<option value="${escapeAttr(s.id)}">${escapeXml(s.receiptNo)} (${escapeXml(s.date)})</option>`)
     .join("");
-  if (prevReceiptId && state.sales.some((s) => s.id === prevReceiptId)) {
+  if (prevReceiptId && scopedSales.some((s) => s.id === prevReceiptId)) {
     receiptSaleSelect.value = prevReceiptId;
-  } else if (state.sales.length) {
-    receiptSaleSelect.value = state.sales[state.sales.length - 1].id;
+  } else if (scopedSales.length) {
+    receiptSaleSelect.value = scopedSales[scopedSales.length - 1].id;
   }
 
-  tblSaleReturns.innerHTML = state.saleReturns
+  tblSaleReturns.innerHTML = scopedSaleReturns
     .slice()
     .reverse()
     .map((r) => `<tr><td>${escapeXml(r.id)}</td><td>${escapeXml(r.receiptNo)}</td><td>${Number(r.refundAmount || 0).toFixed(2)}</td><td>${escapeXml(r.date)}</td></tr>`)
     .join("");
 
-  tblPurchases.innerHTML = state.purchases
+  tblPurchases.innerHTML = scopedPurchases
     .slice()
     .reverse()
     .map((p) => `<tr><td>${escapeXml(p.id)}</td><td>${escapeXml(p.supplier)}</td><td>${escapeXml(p.productName)}</td><td>${p.qty}</td><td>${Number(p.total || 0).toFixed(2)}</td></tr>`)
     .join("");
 
-  prPurchaseSelect.innerHTML = state.purchases
+  prPurchaseSelect.innerHTML = scopedPurchases
     .slice()
     .reverse()
     .map((p) => `<option value="${escapeAttr(p.id)}">${escapeXml(p.id)} - ${escapeXml(p.productName)} (Qty: ${p.qty})</option>`)
     .join("");
-  if (prevPrId && state.purchases.some((p) => p.id === prevPrId)) prPurchaseSelect.value = prevPrId;
+  if (prevPrId && scopedPurchases.some((p) => p.id === prevPrId)) prPurchaseSelect.value = prevPrId;
 
-  tblPurchaseReturns.innerHTML = state.purchaseReturns
+  tblPurchaseReturns.innerHTML = scopedPurchaseReturns
     .slice()
     .reverse()
     .map((r) => `<tr><td>${escapeXml(r.id)}</td><td>${escapeXml(r.purchaseId)}</td><td>${r.qty}</td><td>${escapeXml(r.date)}</td></tr>`)
     .join("");
 
-  tblExpenses.innerHTML = (state.expenses || [])
+  tblExpenses.innerHTML = scopedExpenses
     .slice()
     .reverse()
     .map((e) => `<tr><td>${escapeXml(e.title)}</td><td>${escapeXml(e.category)}</td><td>${Number(e.amount || 0).toFixed(2)}</td><td>${escapeXml(e.date)}</td></tr>`)
@@ -1116,6 +1427,27 @@ async function triggerPrint(receiptObj, forceMode = null) {
   const el = document.getElementById(id);
   if (el) el.addEventListener("change", renderStatisticsDashboard);
 });
+
+const topBranchSelectEl = document.getElementById("topBranchSelect");
+if (topBranchSelectEl) {
+  topBranchSelectEl.addEventListener("change", async (e) => {
+    if (getUserRole() !== "owner") {
+      e.target.value = getActiveBranchId();
+      return;
+    }
+    if (draftLines.length > 0) {
+      e.target.value = getActiveBranchId();
+      showNotice("Complete or clear the current cart before switching branches");
+      return;
+    }
+    state.auth.activeBranchId = String(e.target.value || "").trim();
+    selectedTable = null;
+    document.getElementById("activeTargetLabel").textContent = "Takeaway";
+    document.getElementById("posGridTargetLabel").textContent = "Target: Takeaway";
+    await persist();
+    showNotice(`Switched branch to ${getBranchDisplayName(state.auth.activeBranchId)}`);
+  });
+}
 
 prodImageFile.addEventListener("change", async (e) => {
   const file = e.target.files && e.target.files[0];
@@ -1161,16 +1493,44 @@ document.querySelectorAll(".nav-btn").forEach((btn) =>
 btnAuthorizeClient.addEventListener("click", async () => {
   const clientId = authClientId.value.trim();
   const accessKey = authAccessKey.value.trim();
+  const loginRole = (document.getElementById("authLoginRole")?.value || "owner").toLowerCase();
+  const username = (document.getElementById("authUsername")?.value || "").trim();
+  const branchId = (document.getElementById("authBranchId")?.value || "").trim();
+
+  if (loginRole === "branch" && !branchId) {
+    authGateStatus.textContent = "Enter Assigned Branch ID for Branch login.";
+    return;
+  }
+
   authGateStatus.textContent = "Verifying workspace & pulling products, customers, bills, tables & KOTs...";
 
-  const res = await window.posApi.authorizeClient({ clientId, accessKey });
+  const res = await window.posApi.authorizeClient({
+    clientId,
+    accessKey,
+    role: loginRole,
+    username,
+    branchId: loginRole === "branch" ? branchId : ""
+  });
   authGateStatus.textContent = res.message;
 
   if (res.ok) {
     await reloadAndRefreshAll();
+    state.auth.role = loginRole === "branch" ? "branch" : "owner";
+    if (loginRole === "branch") {
+      state.auth.username = username;
+      state.auth.assignedBranchId = branchId;
+      state.auth.activeBranchId = branchId;
+    } else {
+      state.auth.username = username;
+      state.auth.assignedBranchId = "";
+      const firstBranch = getClientBranches()[0];
+      state.auth.activeBranchId = firstBranch
+        ? String(firstBranch.branch_id || firstBranch.id || firstBranch.sync_id || "")
+        : "";
+    }
     selectedTable = null;
     draftLines = [];
-    renderAll();
+    await persist();
     showTab("tab-tables");
     showNotice(res.message);
   }
@@ -1181,6 +1541,10 @@ btnLogoutClient.addEventListener("click", async () => {
   await reloadAndRefreshAll();
   authClientId.value = "";
   authAccessKey.value = "";
+  const uEl = document.getElementById("authUsername");
+  const bEl = document.getElementById("authBranchId");
+  if (uEl) uEl.value = "";
+  if (bEl) bEl.value = "";
   authGateStatus.textContent = "";
   renderAll();
 });
@@ -1192,7 +1556,12 @@ btnAddTable.addEventListener("click", async () => {
   if (!name || !name.trim()) return;
   const cleanName = name.trim();
   const syncId = `tbl-${cleanName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${Date.now().toString().slice(-5)}`;
-  const tbl = { sync_id: syncId, table_name: cleanName, status: "EMPTY", active_kot_sync_id: "" };
+  const tbl = stampBranchFields({
+    sync_id: syncId,
+    table_name: cleanName,
+    status: "EMPTY",
+    active_kot_sync_id: ""
+  });
   state.tables.push(tbl);
   enqueueSync("table", tbl);
   await persist();
@@ -1200,7 +1569,8 @@ btnAddTable.addEventListener("click", async () => {
 });
 
 btnQuickAddItem.addEventListener("click", () => {
-  const prod = state.products[Number(quickBillProduct.value)];
+  const scopedProducts = getScopedProducts();
+  const prod = scopedProducts[Number(quickBillProduct.value)];
   addItemToDraft(prod, Number(quickBillQty.value || 1));
 });
 
@@ -1220,15 +1590,17 @@ btnAddMoreKot.addEventListener("click", async () => {
     kot = state.kots.find((k) => k.sync_id === selectedTable.active_kot_sync_id && k.status === "ACTIVE");
   }
   if (!kot) {
-    kot = {
+    kot = stampBranchFields({
       sync_id: `kot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       table_sync_id: tableSyncId,
       table_name: tableName,
       status: "ACTIVE",
       items: [],
       created_at: new Date().toISOString()
-    };
+    });
     state.kots.unshift(kot);
+  } else {
+    stampBranchFields(kot);
   }
 
   for (const item of draftLines) {
@@ -1240,6 +1612,7 @@ btnAddMoreKot.addEventListener("click", async () => {
   if (selectedTable) {
     selectedTable.status = "ACTIVE";
     selectedTable.active_kot_sync_id = kot.sync_id;
+    stampBranchFields(selectedTable);
     const idx = state.tables.findIndex((t) => t.sync_id === selectedTable.sync_id);
     if (idx >= 0) state.tables[idx] = { ...selectedTable };
     enqueueSync("table", selectedTable);
@@ -1276,7 +1649,7 @@ btnGenerateBill.addEventListener("click", async () => {
   const total = Math.max(0, subtotal - discount);
   const customerName = (billCustomerName.value || "v").trim() || "v";
   const paymentMethod = billPaymentMethod.value || "Cash";
-  const cashier = (state.company.cashierName || state.auth.clientName || "Admin").trim();
+  const cashier = (state.company.cashierName || state.auth.username || state.auth.clientName || "Admin").trim();
 
   const prefix = (state.company.name || "TB").replace(/[^A-Za-z]/g, "").slice(0, 2).toUpperCase() || "TB";
   const monthTag = now.toLocaleString("en-US", { month: "short" }).toUpperCase();
@@ -1296,7 +1669,7 @@ btnGenerateBill.addEventListener("click", async () => {
 
   latestReceiptPayload = formatted;
 
-  const sale = {
+  const sale = stampBranchFields({
     id: "S" + Date.now(),
     sync_id: syncId,
     receiptNo: billNo,
@@ -1313,7 +1686,7 @@ btnGenerateBill.addEventListener("click", async () => {
     date: isoDate,
     timeStr,
     billText: formatted.billText
-  };
+  });
 
   deductSoldStock(billedLines);
   state.sales.push(sale);
@@ -1345,6 +1718,7 @@ btnGenerateBill.addEventListener("click", async () => {
     }
     selectedTable.status = "EMPTY";
     selectedTable.active_kot_sync_id = "";
+    stampBranchFields(selectedTable);
     const idx = state.tables.findIndex((t) => t.sync_id === selectedTable.sync_id);
     if (idx >= 0) state.tables[idx] = { ...selectedTable };
     enqueueSync("table", selectedTable);
@@ -1374,7 +1748,9 @@ btnPrintFromBox.addEventListener("click", async () => {
 });
 
 function getSelectedReceiptPayload() {
-  const sale = state.sales.find((s) => s.id === receiptSaleSelect.value) || state.sales[state.sales.length - 1];
+  const scopedSales = getScopedSales();
+  const sale =
+    scopedSales.find((s) => s.id === receiptSaleSelect.value) || scopedSales[scopedSales.length - 1];
   if (!sale) return null;
   return buildFormattedReceipt({
     billNo: sale.receiptNo,
@@ -1478,7 +1854,7 @@ btnSaveCompany.addEventListener("click", async () => {
 btnAddProduct.addEventListener("click", async () => {
   const name = prodName.value.trim();
   if (!name) return;
-  const prod = {
+  const prod = stampBranchFields({
     id: "P" + Date.now(),
     sync_id: `prod-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     sku: prodSku.value.trim() || "SKU",
@@ -1487,7 +1863,7 @@ btnAddProduct.addEventListener("click", async () => {
     salePrice: Number(prodSell.value || 0),
     stock: Number(prodStock.value || 0),
     image_base64: pendingProductImageBase64 || ""
-  };
+  });
   state.products.push(prod);
   enqueueSync("product", prod);
   prodName.value = prodSku.value = prodBuy.value = prodSell.value = prodStock.value = "";
@@ -1506,6 +1882,7 @@ btnAddCustomer.addEventListener("click", async () => {
   const cust = {
     id: "C" + Date.now(),
     sync_id: `cust-${slug}-${Date.now().toString().slice(-5)}`,
+    client_id: getClientId(),
     name,
     phone: custPhone.value.trim(),
     address: custAddress.value.trim(),
@@ -1520,40 +1897,46 @@ btnAddCustomer.addEventListener("click", async () => {
 });
 
 btnCreatePurchase.addEventListener("click", async () => {
-  const prod = state.products.find((p) => p.id === purchProduct.value);
+  const scopedProducts = getScopedProducts();
+  const prod = scopedProducts.find((p) => p.id === purchProduct.value);
   const qty = Number(purchQty.value || 0);
   if (!prod || qty <= 0) return;
   prod.stock = Number(prod.stock || 0) + qty;
-  const purch = {
+  const purch = stampBranchFields({
     id: "PUR" + Date.now(),
+    sync_id: `purch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     supplier: purchSupplier.value.trim() || "General Supplier",
     productName: prod.name,
     qty,
     total: Number(prod.purchasePrice || 0) * qty,
     date: new Date().toISOString().slice(0, 10)
-  };
+  });
   state.purchases.push(purch);
   enqueueSync("product", prod);
+  enqueueSync("purchase", purch);
   purchSupplier.value = purchQty.value = "";
   await persist();
   showNotice("Purchase recorded — Stock, Purchase Return & Report updated");
 });
 
 btnAddPurchaseReturn.addEventListener("click", async () => {
-  const purch = state.purchases.find((p) => p.id === prPurchaseSelect.value);
+  const purch = getScopedPurchases().find((p) => p.id === prPurchaseSelect.value);
   const qty = Number(prQty.value || 0);
   if (!purch || qty <= 0) return;
-  const prod = state.products.find((p) => p.name === purch.productName);
+  const prod = getScopedProducts().find((p) => p.name === purch.productName);
   if (prod) {
     prod.stock = Math.max(0, Number(prod.stock || 0) - qty);
     enqueueSync("product", prod);
   }
-  state.purchaseReturns.push({
+  const pr = stampBranchFields({
     id: "PR" + Date.now(),
+    sync_id: `pr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     purchaseId: purch.id,
     qty,
     date: new Date().toISOString().slice(0, 10)
   });
+  state.purchaseReturns.push(pr);
+  enqueueSync("purchase_return", pr);
   prQty.value = "";
   await persist();
   showNotice("Purchase return recorded — Stock & Report updated");
@@ -1563,31 +1946,35 @@ btnAddExpense.addEventListener("click", async () => {
   const title = expTitle.value.trim();
   const amount = Number(expAmount.value || 0);
   if (!title || amount <= 0) return;
-  const exp = {
+  const exp = stampBranchFields({
     id: "E" + Date.now(),
     sync_id: `exp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     title,
     category: expCategory.value.trim() || "General",
     amount,
     date: new Date().toISOString().slice(0, 10)
-  };
+  });
   state.expenses.push(exp);
+  enqueueSync("expense", exp);
   expTitle.value = expCategory.value = expAmount.value = "";
   await persist();
   showNotice("Expense added — Report updated");
 });
 
 btnAddSaleReturn.addEventListener("click", async () => {
-  const sale = state.sales.find((s) => s.id === srSaleSelect.value);
+  const sale = getScopedSales().find((s) => s.id === srSaleSelect.value);
   const refundAmount = Number(srAmount.value || 0);
   if (!sale || refundAmount <= 0) return;
-  state.saleReturns.push({
+  const sr = stampBranchFields({
     id: "SR" + Date.now(),
+    sync_id: `sr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     saleId: sale.id,
     receiptNo: sale.receiptNo,
     refundAmount,
     date: new Date().toISOString().slice(0, 10)
   });
+  state.saleReturns.push(sr);
+  enqueueSync("sale_return", sr);
   srAmount.value = "";
   await persist();
   showNotice("Sale return recorded — Report & Receipt updated");
@@ -1600,7 +1987,7 @@ btnSyncCloud.addEventListener("click", async () => {
   const res = await window.posApi.syncNow();
   syncStatus.textContent = res.message;
   await reloadAndRefreshAll();
-  showNotice("Synced Products, Customers, Bills/Receipts, Tables & KOTs — All tabs updated");
+  showNotice("Synced Products, Customers, Bills/Receipts, Tables, KOTs & Branches — All tabs updated");
 });
 
 (async function init() {
