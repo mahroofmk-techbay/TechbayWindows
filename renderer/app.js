@@ -1,8 +1,11 @@
 let state = null;
 let selectedTable = null; // null = Takeaway
 let draftLines = [];
+let saleCartLines = [];
+let activeSaleDraftId = null;
 let latestReceiptPayload = null;
 let pendingProductImageBase64 = "";
+let pendingBarcodeImageBase64 = "";
 
 const SYNCED_ENTITIES = new Set([
   "product",
@@ -48,6 +51,7 @@ function ensureBranchState() {
   }
   if (!Array.isArray(state.branches)) state.branches = [];
   if (!Array.isArray(state.branchUsers)) state.branchUsers = [];
+  if (!Array.isArray(state.saleDrafts)) state.saleDrafts = [];
 
   const role = String(state.auth.role || "owner").toLowerCase() === "branch" ? "branch" : "owner";
   state.auth.role = role;
@@ -61,12 +65,12 @@ function ensureBranchState() {
     const clientBranches = getClientBranches();
     const currentActive = String(state.auth.activeBranchId || "").trim();
     const validActive = clientBranches.some(
-      (b) => String(b.branch_id || b.id || b.sync_id) === currentActive
+      (b) => String(b.branch_id || b.id || b.sync_id).trim() === currentActive
     );
     if (!validActive) {
       const firstBranch = clientBranches[0];
       state.auth.activeBranchId = firstBranch
-        ? String(firstBranch.branch_id || firstBranch.id || firstBranch.sync_id || "")
+        ? String(firstBranch.branch_id || firstBranch.id || firstBranch.sync_id || "").trim()
         : "";
     }
   }
@@ -113,10 +117,8 @@ function stampBranchFields(record) {
   const cid = getClientId();
   const bid = getActiveBranchId();
   if (cid && !record.client_id) record.client_id = cid;
-  if (bid) {
+  if (!String(record.branch_id || "").trim() && bid) {
     record.branch_id = bid;
-  } else if (!record.branch_id) {
-    record.branch_id = "";
   }
   return record;
 }
@@ -135,6 +137,13 @@ function matchesActiveBranch(record) {
 
 function getScopedProducts() {
   return (state?.products || []).filter(matchesActiveBranch);
+}
+
+function getScopedCustomers() {
+  const cid = getClientId();
+  const list = Array.isArray(state?.customers) ? state.customers : [];
+  if (!cid) return list;
+  return list.filter((c) => !c.client_id || String(c.client_id).trim() === cid);
 }
 
 function getScopedSales() {
@@ -163,6 +172,10 @@ function getScopedTables() {
 
 function getScopedKots() {
   return (state?.kots || []).filter(matchesActiveBranch);
+}
+
+function getScopedSaleDrafts() {
+  return (state?.saleDrafts || []).filter(matchesActiveBranch);
 }
 
 function enqueueSync(entity, payload) {
@@ -213,6 +226,12 @@ function showTab(tabId) {
   const activeBtn = document.querySelector(`.nav-btn[data-tab="${tabId}"]`);
   if (activeBtn) document.getElementById("headerTitle").textContent = activeBtn.textContent;
   renderAll();
+  if (tabId === "tab-sale") {
+    setTimeout(() => {
+      const bcInput = document.getElementById("saleBarcodeInput");
+      if (bcInput) bcInput.focus();
+    }, 50);
+  }
 }
 
 function renderBranchHeaderControls() {
@@ -270,6 +289,11 @@ function applyAuthVisibility() {
   if (isAuthed) shell.classList.add("active");
   else shell.classList.remove("active");
 
+  const ownerAdminCard = document.getElementById("ownerBranchAdminCard");
+  if (ownerAdminCard) {
+    ownerAdminCard.style.display = isAuthed && getUserRole() === "owner" ? "block" : "none";
+  }
+
   if (isAuthed) {
     const label = state.auth.clientName
       ? `Client: ${state.auth.clientName} (${state.auth.clientId})`
@@ -302,8 +326,27 @@ function resolveProductImageSrc(prod) {
   return `data:image/jpeg;base64,${raw}`;
 }
 
+function resolveBarcodeImageSrc(prod) {
+  const raw = String(prod?.barcode_image_base64 || prod?.barcodeImageBase64 || "").trim();
+  if (!raw) return "";
+  if (raw.startsWith("data:image/")) return raw;
+  return `data:image/jpeg;base64,${raw}`;
+}
+
 function setProductImagePreview(src) {
   const img = document.getElementById("prodImagePreview");
+  if (!img) return;
+  if (src) {
+    img.src = src;
+    img.style.display = "block";
+  } else {
+    img.src = "";
+    img.style.display = "none";
+  }
+}
+
+function setBarcodeImagePreview(src) {
+  const img = document.getElementById("prodBarcodePreview");
   if (!img) return;
   if (src) {
     img.src = src;
@@ -341,6 +384,244 @@ function compressImageFileToDataUrl(file, maxSize = 256, quality = 0.78) {
     };
     reader.readAsDataURL(file);
   });
+}
+
+async function decodeBarcodeFromDataUrl(dataUrl) {
+  if (!dataUrl || typeof window.BarcodeDetector !== "function") return "";
+  try {
+    const detector = new window.BarcodeDetector({
+      formats: ["ean_13", "ean_8", "code_128", "code_39", "upc_a", "upc_e", "qr_code"]
+    });
+    const img = new Image();
+    img.src = dataUrl;
+    await img.decode();
+    const codes = await detector.detect(img);
+    if (Array.isArray(codes) && codes.length > 0 && codes[0].rawValue) {
+      return String(codes[0].rawValue).trim();
+    }
+  } catch (_) {}
+  return "";
+}
+
+// --- DEDICATED SALE PAGE (BARCODE SCAN, PRODUCT DROPDOWN & DRAFTS) ---
+function findProductByBarcodeOrQuery(query) {
+  const q = String(query || "").trim().toLowerCase();
+  if (!q) return null;
+  const scoped = getScopedProducts();
+  return (
+    scoped.find((p) => String(p.barcode || "").trim().toLowerCase() === q) ||
+    scoped.find((p) => String(p.sku || "").trim().toLowerCase() === q) ||
+    scoped.find((p) => String(p.name || "").trim().toLowerCase() === q) ||
+    null
+  );
+}
+
+function addProductToSaleCart(prod, qty = 1) {
+  if (!prod) return;
+  const cleanQty = Math.max(1, Number(qty || 1));
+  const existing = saleCartLines.find(
+    (l) =>
+      (l.productId && prod.id && l.productId === prod.id) ||
+      (String(l.name || "").toLowerCase() === String(prod.name || "").toLowerCase() &&
+        Number(l.price) === Number(prod.salePrice || 0))
+  );
+  if (existing) {
+    existing.qty = Number(existing.qty || 1) + cleanQty;
+  } else {
+    saleCartLines.push({
+      productId: prod.id,
+      barcode: String(prod.barcode || "").trim(),
+      sku: String(prod.sku || "").trim(),
+      name: prod.name,
+      price: Number(prod.salePrice || 0),
+      qty: cleanQty
+    });
+  }
+  renderSalePage();
+}
+
+function resetSaleCart() {
+  saleCartLines = [];
+  activeSaleDraftId = null;
+  const discEl = document.getElementById("saleDiscountInput");
+  const custNameEl = document.getElementById("saleCustomerName");
+  const custSelEl = document.getElementById("saleCustomerSelect");
+  if (discEl) discEl.value = "0";
+  if (custNameEl) custNameEl.value = "";
+  if (custSelEl) custSelEl.value = "";
+  renderSalePage();
+}
+
+function renderSalePage() {
+  const saleProdSel = document.getElementById("saleProductSelect");
+  const saleCustSel = document.getElementById("saleCustomerSelect");
+  const cartBody = document.getElementById("saleCartBody");
+  const totalEl = document.getElementById("saleGrandTotal");
+  const draftBadge = document.getElementById("saleActiveDraftBadge");
+  const tilesEl = document.getElementById("saleProductTiles");
+  const draftsBody = document.getElementById("tblSaleDrafts");
+  const draftCountEl = document.getElementById("saleDraftCount");
+
+  const scopedProducts = getScopedProducts();
+  const scopedCustomers = getScopedCustomers();
+  const scopedDrafts = getScopedSaleDrafts();
+
+  if (draftBadge) {
+    draftBadge.style.display = activeSaleDraftId ? "inline-block" : "none";
+    draftBadge.textContent = activeSaleDraftId ? `Editing Draft: ${activeSaleDraftId}` : "";
+  }
+
+  if (saleProdSel) {
+    const prevVal = saleProdSel.value;
+    saleProdSel.innerHTML = scopedProducts.length
+      ? scopedProducts
+          .map((p) => {
+            const bc = p.barcode ? ` [${escapeXml(p.barcode)}]` : "";
+            return `<option value="${escapeAttr(p.id)}">${escapeXml(p.name)}${bc} — ${Number(p.salePrice || 0).toFixed(2)} (Stk: ${Number(p.stock || 0)})</option>`;
+          })
+          .join("")
+      : `<option value="">No products in active branch</option>`;
+    if (prevVal && scopedProducts.some((p) => String(p.id) === prevVal)) {
+      saleProdSel.value = prevVal;
+    }
+  }
+
+  if (saleCustSel) {
+    const prevCust = saleCustSel.value;
+    saleCustSel.innerHTML =
+      `<option value="">-- Walk-in / Manual Name --</option>` +
+      scopedCustomers
+        .map((c) => `<option value="${escapeAttr(c.name)}">${escapeXml(c.name)}${c.phone ? ` (${escapeXml(c.phone)})` : ""}</option>`)
+        .join("");
+    if (prevCust && Array.from(saleCustSel.options).some((o) => o.value === prevCust)) {
+      saleCustSel.value = prevCust;
+    }
+  }
+
+  let subtotal = 0;
+  if (cartBody) {
+    if (!saleCartLines.length) {
+      cartBody.innerHTML = `<tr><td colspan="6" class="muted">Scan barcode, pick from dropdown, or tap a product tile.</td></tr>`;
+    } else {
+      cartBody.innerHTML = "";
+      saleCartLines.forEach((line, idx) => {
+        const qty = Math.max(1, Number(line.qty || 1));
+        const rate = Number(line.price || 0);
+        const amt = qty * rate;
+        subtotal += amt;
+        const codeLabel = line.barcode || line.sku || "-";
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td>${escapeXml(codeLabel)}</td>
+          <td><strong>${escapeXml(line.name)}</strong></td>
+          <td>
+            <div class="qty-stepper">
+              <button type="button" class="secondary dec-btn">−</button>
+              <span>${qty}</span>
+              <button type="button" class="inc-btn">+</button>
+            </div>
+          </td>
+          <td>${rate.toFixed(2)}</td>
+          <td>${amt.toFixed(2)}</td>
+          <td><button type="button" class="danger rm-btn">✕</button></td>
+        `;
+        tr.querySelector(".dec-btn").addEventListener("click", () => {
+          if (line.qty > 1) {
+            line.qty -= 1;
+          } else {
+            saleCartLines.splice(idx, 1);
+          }
+          renderSalePage();
+        });
+        tr.querySelector(".inc-btn").addEventListener("click", () => {
+          line.qty = Number(line.qty || 1) + 1;
+          renderSalePage();
+        });
+        tr.querySelector(".rm-btn").addEventListener("click", () => {
+          saleCartLines.splice(idx, 1);
+          renderSalePage();
+        });
+        cartBody.appendChild(tr);
+      });
+    }
+  }
+
+  const discount = Math.min(subtotal, Math.max(0, Number(document.getElementById("saleDiscountInput")?.value || 0)));
+  const netTotal = Math.max(0, subtotal - discount);
+  if (totalEl) totalEl.textContent = `Total: ${netTotal.toFixed(2)}`;
+
+  if (tilesEl) {
+    const q = String(document.getElementById("saleProductSearch")?.value || "").trim().toLowerCase();
+    const filtered = scopedProducts.filter((p) => {
+      if (!q) return true;
+      return (
+        String(p.name || "").toLowerCase().includes(q) ||
+        String(p.barcode || "").toLowerCase().includes(q) ||
+        String(p.sku || "").toLowerCase().includes(q)
+      );
+    });
+    tilesEl.innerHTML = "";
+    for (const p of filtered) {
+      const imgSrc = resolveProductImageSrc(p);
+      const tile = document.createElement("div");
+      tile.className = "tile";
+      tile.innerHTML = `
+        ${imgSrc ? `<img class="tile-img" src="${escapeAttr(imgSrc)}" alt="${escapeAttr(p.name)}" />` : ""}
+        <div style="font-weight:700;">${escapeXml(p.name)}</div>
+        <div style="margin-top:4px;font-weight:600;">${Number(p.salePrice || 0).toFixed(2)}</div>
+        <div style="font-size:11px;color:#475569;margin-top:3px;">${p.barcode ? `BC: ${escapeXml(p.barcode)} | ` : ""}Stk: ${Number(p.stock || 0)}</div>
+      `;
+      tile.addEventListener("click", () => addProductToSaleCart(p, 1));
+      tilesEl.appendChild(tile);
+    }
+  }
+
+  if (draftCountEl) draftCountEl.textContent = `${scopedDrafts.length} drafts`;
+  if (draftsBody) {
+    if (!scopedDrafts.length) {
+      draftsBody.innerHTML = `<tr><td colspan="5" class="muted">No saved drafts for this branch.</td></tr>`;
+    } else {
+      draftsBody.innerHTML = "";
+      scopedDrafts
+        .slice()
+        .reverse()
+        .forEach((d) => {
+          const itemsArr = Array.isArray(d.items) ? d.items : [];
+          const itemCount = itemsArr.reduce((sum, it) => sum + Number(it.qty || 1), 0);
+          const draftAmt = itemsArr.reduce((sum, it) => sum + Number(it.qty || 1) * Number(it.price || 0), 0);
+          const tr = document.createElement("tr");
+          tr.innerHTML = `
+            <td>${escapeXml(d.id)}</td>
+            <td>${escapeXml(d.customerName || "Walk-in")}</td>
+            <td>${itemCount}</td>
+            <td>${draftAmt.toFixed(2)}</td>
+            <td class="row">
+              <button type="button" class="resume-draft-btn" style="padding:4px 8px;font-size:12px;">Resume</button>
+              <button type="button" class="danger del-draft-btn" style="padding:4px 8px;font-size:12px;">Delete</button>
+            </td>
+          `;
+          tr.querySelector(".resume-draft-btn").addEventListener("click", () => {
+            activeSaleDraftId = d.id;
+            saleCartLines = itemsArr.map((it) => ({ ...it }));
+            const cNameEl = document.getElementById("saleCustomerName");
+            const payEl = document.getElementById("salePaymentMethod");
+            const discInput = document.getElementById("saleDiscountInput");
+            if (cNameEl) cNameEl.value = d.customerName || "";
+            if (payEl && d.paymentMethod) payEl.value = d.paymentMethod;
+            if (discInput) discInput.value = String(Number(d.discount || 0));
+            renderSalePage();
+            showNotice(`Resumed draft ${d.id}`);
+          });
+          tr.querySelector(".del-draft-btn").addEventListener("click", async () => {
+            state.saleDrafts = (state.saleDrafts || []).filter((x) => x.id !== d.id);
+            if (activeSaleDraftId === d.id) activeSaleDraftId = null;
+            await persist();
+            showNotice(`Deleted draft ${d.id}`);
+          });
+          draftsBody.appendChild(tr);
+        });
+    }
+  }
 }
 
 // --- STATISTICS & STANDARD CHART RENDERERS (DONUT, RECTANGULAR BAR, CURVE) ---
@@ -974,12 +1255,115 @@ function deductSoldStock(lines) {
       (p) =>
         matchesActiveBranch(p) &&
         ((line.productId && p.id === line.productId) ||
+          (line.barcode && String(p.barcode || "").trim() === String(line.barcode).trim()) ||
           p.name.trim().toLowerCase() === String(line.name || "").trim().toLowerCase())
     );
     if (prod) {
       prod.stock = Math.max(0, Number(prod.stock || 0) - soldQty);
       enqueueSync("product", prod);
     }
+  }
+}
+
+async function finalizeBill({ lines, customerName, paymentMethod, discount, targetTable }) {
+  const now = new Date();
+  const dateStr = formatDateDDMMYYYY(now);
+  const timeStr = formatTimeHHMMSS(now);
+  const isoDate = now.toISOString().slice(0, 10);
+
+  const billedLines = lines.map((l) => ({ ...l }));
+  const subtotal = billedLines.reduce((acc, l) => acc + Number(l.price || 0) * Number(l.qty || 0), 0);
+  const cleanDiscount = Math.min(subtotal, Math.max(0, Number(discount || 0)));
+  const total = Math.max(0, subtotal - cleanDiscount);
+  const cleanCustomer = (customerName || "v").trim() || "v";
+  const cleanPayment = paymentMethod || "Cash";
+  const cashier = (state.company.cashierName || state.auth.username || state.auth.clientName || "Admin").trim();
+
+  const prefix = (state.company.name || "TB").replace(/[^A-Za-z]/g, "").slice(0, 2).toUpperCase() || "TB";
+  const monthTag = now.toLocaleString("en-US", { month: "short" }).toUpperCase();
+  const billNo = `${prefix} ${monthTag}${state.sales.length + 11630}`;
+  const syncId = `bill-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+  const formatted = buildFormattedReceipt({
+    billNo,
+    dateStr,
+    timeStr,
+    cashier,
+    customerName: cleanCustomer,
+    lines: billedLines,
+    discount: cleanDiscount,
+    paymentMethod: cleanPayment
+  });
+
+  latestReceiptPayload = formatted;
+
+  const sale = stampBranchFields({
+    id: "S" + Date.now(),
+    sync_id: syncId,
+    receiptNo: billNo,
+    customerId: null,
+    customerName: cleanCustomer,
+    productName: billedLines.map((l) => `${l.name} x${l.qty}`).join(", "),
+    items: billedLines,
+    qty: billedLines.reduce((acc, l) => acc + Number(l.qty || 0), 0),
+    unitPrice: total,
+    subtotal,
+    discount: cleanDiscount,
+    total,
+    payment_method: cleanPayment,
+    date: isoDate,
+    timeStr,
+    billText: formatted.billText
+  });
+
+  deductSoldStock(billedLines);
+  state.sales.push(sale);
+  enqueueSync("sale", sale);
+
+  const prevCount = Number(state.appLock?.billsGeneratedCount || 0);
+  const nextCount = prevCount + 1;
+  const billDates = Array.isArray(state.appLock?.billDates) ? [...state.appLock.billDates] : [];
+  if (!billDates.includes(isoDate)) {
+    billDates.push(isoDate);
+  }
+  state.appLock = {
+    ...state.appLock,
+    billsGeneratedCount: nextCount,
+    billDates
+  };
+
+  if (targetTable) {
+    if (targetTable.active_kot_sync_id) {
+      const kot = state.kots.find((k) => k.sync_id === targetTable.active_kot_sync_id);
+      if (kot) kot.status = "SETTLED";
+      enqueueSync("kot", {
+        sync_id: targetTable.active_kot_sync_id,
+        table_sync_id: targetTable.sync_id,
+        table_name: targetTable.table_name,
+        status: "SETTLED",
+        items_json: "[]"
+      });
+    }
+    targetTable.status = "EMPTY";
+    targetTable.active_kot_sync_id = "";
+    stampBranchFields(targetTable);
+    const idx = state.tables.findIndex((t) => t.sync_id === targetTable.sync_id);
+    if (idx >= 0) state.tables[idx] = { ...targetTable };
+    enqueueSync("table", targetTable);
+  }
+
+  if (latestBillPreview) {
+    latestBillPreview.textContent = formatted.billText;
+  }
+  if (receiptSaleSelect) {
+    receiptSaleSelect.value = sale.id;
+  }
+
+  await persist();
+  showNotice(`Bill ${billNo} generated — Sales, Receipt, Products, Dashboard & Report updated`);
+
+  if (state.printer && state.printer.autoPrintOnCharge) {
+    await triggerPrint(formatted);
   }
 }
 
@@ -1112,6 +1496,75 @@ function renderPosTiles() {
       showNotice(`Added ${p.name}`);
     });
     container.appendChild(tile);
+  }
+}
+
+function renderSetupBranchesAdmin() {
+  if (getUserRole() !== "owner") return;
+  const branches = getClientBranches();
+  const branchUsers = Array.isArray(state?.branchUsers) ? state.branchUsers : [];
+  const tblBranches = document.getElementById("tblSetupBranches");
+  const selBranchUserBranch = document.getElementById("newBranchUserBranchId");
+  const tblUsers = document.getElementById("tblSetupBranchUsers");
+
+  if (tblBranches) {
+    tblBranches.innerHTML = branches.length
+      ? branches
+          .map((b) => {
+            const bid = String(b.branch_id || b.id || b.sync_id || "").trim();
+            const bname = String(b.branch_name || b.name || bid).trim();
+            const active = b.is_active !== false ? "Active" : "Inactive";
+            return `
+              <tr>
+                <td><strong>${escapeXml(bid)}</strong></td>
+                <td>${escapeXml(bname)}</td>
+                <td>${active}</td>
+                <td><button type="button" class="secondary switch-br-btn" data-bid="${escapeAttr(bid)}" style="padding:4px 8px;font-size:12px;">Switch To</button></td>
+              </tr>
+            `;
+          })
+          .join("")
+      : `<tr><td colspan="4" class="muted">No branches added yet. Create one above.</td></tr>`;
+
+    tblBranches.querySelectorAll(".switch-br-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const bid = btn.dataset.bid || "";
+        state.auth.activeBranchId = bid;
+        await persist();
+        showNotice(`Active branch set to ${getBranchDisplayName(bid)}`);
+      });
+    });
+  }
+
+  if (selBranchUserBranch) {
+    const prev = selBranchUserBranch.value;
+    selBranchUserBranch.innerHTML = branches.length
+      ? branches
+          .map((b) => {
+            const bid = String(b.branch_id || b.id || b.sync_id || "").trim();
+            const bname = String(b.branch_name || b.name || bid).trim();
+            return `<option value="${escapeAttr(bid)}">${escapeXml(bname)} (${escapeXml(bid)})</option>`;
+          })
+          .join("")
+      : `<option value="">Add a branch first</option>`;
+    if (prev && Array.from(selBranchUserBranch.options).some((o) => o.value === prev)) {
+      selBranchUserBranch.value = prev;
+    }
+  }
+
+  if (tblUsers) {
+    tblUsers.innerHTML = branchUsers.length
+      ? branchUsers
+          .map((u) => `
+            <tr>
+              <td>${escapeXml(u.branch_id || "-")}</td>
+              <td><strong>${escapeXml(u.username || "-")}</strong></td>
+              <td>${escapeXml(u.role || "branch")}</td>
+              <td>${u.is_active !== false ? "Active" : "Inactive"}</td>
+            </tr>
+          `)
+          .join("")
+      : `<tr><td colspan="4" class="muted">No branch user credentials saved yet.</td></tr>`;
   }
 }
 
@@ -1312,22 +1765,33 @@ function renderAll() {
   prtCutPaper.checked = prt.cutPaper !== false;
   prtSilentDriver.checked = Boolean(prt.silentDriver);
 
+  const prodScopeHint = document.getElementById("prodBranchScopeHint");
+  if (prodScopeHint) {
+    const activeBid = getActiveBranchId();
+    prodScopeHint.textContent = activeBid
+      ? `Branch Products: ${getBranchDisplayName(activeBid)} (${activeBid})`
+      : "Branch Products: All";
+  }
+
   const prevReceiptId = receiptSaleSelect.value;
   const prevSrId = srSaleSelect.value;
   const prevPrId = prPurchaseSelect.value;
   const prevPurchProdId = purchProduct.value;
 
   const scopedProducts = getScopedProducts();
+  const scopedCustomers = getScopedCustomers();
   const scopedSales = getScopedSales();
   const scopedPurchases = getScopedPurchases();
   const scopedPurchaseReturns = getScopedPurchaseReturns();
   const scopedExpenses = getScopedExpenses();
   const scopedSaleReturns = getScopedSaleReturns();
 
+  renderSalePage();
   renderTablesGrid();
   renderBillingBox();
   renderPosTiles();
   renderStatisticsDashboard();
+  renderSetupBranchesAdmin();
 
   quickBillProduct.innerHTML = scopedProducts
     .map((p, idx) => `<option value="${idx}">${escapeXml(p.name)} (${Number(p.salePrice || 0).toFixed(2)})</option>`)
@@ -1336,10 +1800,15 @@ function renderAll() {
   tblProducts.innerHTML = scopedProducts
     .map((p) => {
       const imgSrc = resolveProductImageSrc(p);
+      const bcImgSrc = resolveBarcodeImageSrc(p);
       const imgCell = imgSrc
         ? `<img class="prod-thumb" src="${escapeAttr(imgSrc)}" alt="${escapeAttr(p.name)}" />`
         : `<span class="muted">-</span>`;
-      return `<tr><td>${imgCell}</td><td>${escapeXml(p.sku || "-")}</td><td>${escapeXml(p.name)}</td><td>${Number(p.purchasePrice || 0).toFixed(2)}</td><td>${Number(p.salePrice || 0).toFixed(2)}</td><td>${p.stock}</td></tr>`;
+      const bcText = p.barcode ? `<strong>${escapeXml(p.barcode)}</strong>` : `<span class="muted">-</span>`;
+      const bcThumb = bcImgSrc
+        ? `<img class="prod-thumb" src="${escapeAttr(bcImgSrc)}" alt="Barcode" style="margin-top:4px;height:28px;" />`
+        : "";
+      return `<tr><td>${imgCell}</td><td>${bcText}${bcThumb}</td><td>${escapeXml(p.sku || "-")}</td><td>${escapeXml(p.name)}</td><td>${Number(p.purchasePrice || 0).toFixed(2)}</td><td>${Number(p.salePrice || 0).toFixed(2)}</td><td>${p.stock}</td></tr>`;
     })
     .join("");
 
@@ -1350,7 +1819,7 @@ function renderAll() {
     purchProduct.value = prevPurchProdId;
   }
 
-  tblCustomers.innerHTML = (state.customers || [])
+  tblCustomers.innerHTML = scopedCustomers
     .map((c) => `<tr><td>${escapeXml(c.name)}</td><td>${escapeXml(c.phone)}</td><td>${escapeXml(c.address)}</td></tr>`)
     .join("");
 
@@ -1435,13 +1904,11 @@ if (topBranchSelectEl) {
       e.target.value = getActiveBranchId();
       return;
     }
-    if (draftLines.length > 0) {
-      e.target.value = getActiveBranchId();
-      showNotice("Complete or clear the current cart before switching branches");
-      return;
-    }
     state.auth.activeBranchId = String(e.target.value || "").trim();
     selectedTable = null;
+    draftLines = [];
+    saleCartLines = [];
+    activeSaleDraftId = null;
     document.getElementById("activeTargetLabel").textContent = "Takeaway";
     document.getElementById("posGridTargetLabel").textContent = "Target: Takeaway";
     await persist();
@@ -1449,6 +1916,155 @@ if (topBranchSelectEl) {
   });
 }
 
+// --- SALE PAGE EVENT HANDLERS ---
+const saleBarcodeInputEl = document.getElementById("saleBarcodeInput");
+function handleBarcodeScanSubmit() {
+  const raw = String(saleBarcodeInputEl?.value || "").trim();
+  if (!raw) return;
+  const prod = findProductByBarcodeOrQuery(raw);
+  if (!prod) {
+    showNotice(`No product found for barcode/code "${raw}" in active branch`);
+    saleBarcodeInputEl.select();
+    return;
+  }
+  addProductToSaleCart(prod, 1);
+  saleBarcodeInputEl.value = "";
+  saleBarcodeInputEl.focus();
+  showNotice(`Scanned: ${prod.name}`);
+}
+
+if (saleBarcodeInputEl) {
+  saleBarcodeInputEl.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      handleBarcodeScanSubmit();
+    }
+  });
+}
+
+const btnScanBarcodeAddEl = document.getElementById("btnScanBarcodeAdd");
+if (btnScanBarcodeAddEl) {
+  btnScanBarcodeAddEl.addEventListener("click", handleBarcodeScanSubmit);
+}
+
+const btnSaleDropdownAddEl = document.getElementById("btnSaleDropdownAdd");
+if (btnSaleDropdownAddEl) {
+  btnSaleDropdownAddEl.addEventListener("click", () => {
+    const prodId = document.getElementById("saleProductSelect")?.value || "";
+    const qty = Math.max(1, Number(document.getElementById("saleProductQty")?.value || 1));
+    const prod = getScopedProducts().find((p) => String(p.id) === prodId);
+    if (!prod) {
+      showNotice("Select a product first");
+      return;
+    }
+    addProductToSaleCart(prod, qty);
+    const qtyEl = document.getElementById("saleProductQty");
+    if (qtyEl) qtyEl.value = "1";
+  });
+}
+
+const saleCustomerSelectEl = document.getElementById("saleCustomerSelect");
+if (saleCustomerSelectEl) {
+  saleCustomerSelectEl.addEventListener("change", () => {
+    const nameEl = document.getElementById("saleCustomerName");
+    if (nameEl && saleCustomerSelectEl.value) {
+      nameEl.value = saleCustomerSelectEl.value;
+    }
+  });
+}
+
+const saleDiscountInputEl = document.getElementById("saleDiscountInput");
+if (saleDiscountInputEl) {
+  saleDiscountInputEl.addEventListener("input", renderSalePage);
+}
+
+const saleProductSearchEl = document.getElementById("saleProductSearch");
+if (saleProductSearchEl) {
+  saleProductSearchEl.addEventListener("input", renderSalePage);
+}
+
+const btnNewSaleCartEl = document.getElementById("btnNewSaleCart");
+if (btnNewSaleCartEl) {
+  btnNewSaleCartEl.addEventListener("click", resetSaleCart);
+}
+
+const btnSaveSaleDraftEl = document.getElementById("btnSaveSaleDraft");
+if (btnSaveSaleDraftEl) {
+  btnSaveSaleDraftEl.addEventListener("click", async () => {
+    if (!saleCartLines.length) {
+      showNotice("Add items before saving a draft");
+      return;
+    }
+    const custName = (document.getElementById("saleCustomerName")?.value || "").trim() || "Walk-in";
+    const payMethod = document.getElementById("salePaymentMethod")?.value || "Cash";
+    const discount = Math.max(0, Number(document.getElementById("saleDiscountInput")?.value || 0));
+
+    if (!Array.isArray(state.saleDrafts)) state.saleDrafts = [];
+    if (activeSaleDraftId) {
+      const idx = state.saleDrafts.findIndex((d) => d.id === activeSaleDraftId);
+      if (idx >= 0) {
+        state.saleDrafts[idx] = stampBranchFields({
+          ...state.saleDrafts[idx],
+          customerName: custName,
+          paymentMethod: payMethod,
+          discount,
+          items: saleCartLines.map((l) => ({ ...l })),
+          updatedAt: new Date().toISOString()
+        });
+      }
+      showNotice(`Updated draft ${activeSaleDraftId}`);
+    } else {
+      const draftId = "DRF" + Date.now().toString().slice(-6);
+      state.saleDrafts.push(
+        stampBranchFields({
+          id: draftId,
+          customerName: custName,
+          paymentMethod: payMethod,
+          discount,
+          items: saleCartLines.map((l) => ({ ...l })),
+          createdAt: new Date().toISOString()
+        })
+      );
+      showNotice(`Saved draft ${draftId}`);
+    }
+
+    resetSaleCart();
+    await persist();
+  });
+}
+
+const btnCompleteSaleBillEl = document.getElementById("btnCompleteSaleBill");
+if (btnCompleteSaleBillEl) {
+  btnCompleteSaleBillEl.addEventListener("click", async () => {
+    if (state && state.appLock && state.appLock.locked) {
+      applyLockScreenVisibility();
+      return;
+    }
+    if (!saleCartLines.length) {
+      showNotice("Add items to complete the sale");
+      return;
+    }
+    const custName = (document.getElementById("saleCustomerName")?.value || "").trim() || "v";
+    const payMethod = document.getElementById("salePaymentMethod")?.value || "Cash";
+    const discount = Math.max(0, Number(document.getElementById("saleDiscountInput")?.value || 0));
+
+    if (activeSaleDraftId) {
+      state.saleDrafts = (state.saleDrafts || []).filter((d) => d.id !== activeSaleDraftId);
+    }
+
+    const linesCopy = saleCartLines.map((l) => ({ ...l }));
+    resetSaleCart();
+    await finalizeBill({
+      lines: linesCopy,
+      customerName: custName,
+      paymentMethod: payMethod,
+      discount,
+      targetTable: null
+    });
+  });
+}
+
+// --- PRODUCT IMAGE & BARCODE IMAGE UPLOAD ---
 prodImageFile.addEventListener("change", async (e) => {
   const file = e.target.files && e.target.files[0];
   if (!file) {
@@ -1473,6 +2089,44 @@ btnClearProdImage.addEventListener("click", () => {
   setProductImagePreview("");
 });
 
+const prodBarcodeImageFileEl = document.getElementById("prodBarcodeImageFile");
+if (prodBarcodeImageFileEl) {
+  prodBarcodeImageFileEl.addEventListener("change", async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) {
+      pendingBarcodeImageBase64 = "";
+      setBarcodeImagePreview("");
+      return;
+    }
+    try {
+      const dataUrl = await compressImageFileToDataUrl(file, 480, 0.85);
+      pendingBarcodeImageBase64 = dataUrl;
+      setBarcodeImagePreview(dataUrl);
+      const decoded = await decodeBarcodeFromDataUrl(dataUrl);
+      const bcInput = document.getElementById("prodBarcode");
+      if (decoded && bcInput) {
+        bcInput.value = decoded;
+        showNotice(`Barcode detected: ${decoded}`);
+      } else {
+        showNotice("Barcode image attached — enter or scan barcode digits if not auto-detected");
+      }
+    } catch (err) {
+      pendingBarcodeImageBase64 = "";
+      setBarcodeImagePreview("");
+      showNotice(err.message || "Failed to load barcode image");
+    }
+  });
+}
+
+const btnClearBarcodeImageEl = document.getElementById("btnClearBarcodeImage");
+if (btnClearBarcodeImageEl) {
+  btnClearBarcodeImageEl.addEventListener("click", () => {
+    pendingBarcodeImageBase64 = "";
+    if (prodBarcodeImageFileEl) prodBarcodeImageFileEl.value = "";
+    setBarcodeImagePreview("");
+  });
+}
+
 btnUnlockApp.addEventListener("click", async () => {
   const code = unlockCodeInput.value;
   const res = await window.posApi.unlockApp(code);
@@ -1496,13 +2150,14 @@ btnAuthorizeClient.addEventListener("click", async () => {
   const loginRole = (document.getElementById("authLoginRole")?.value || "owner").toLowerCase();
   const username = (document.getElementById("authUsername")?.value || "").trim();
   const branchId = (document.getElementById("authBranchId")?.value || "").trim();
+  const branchPassword = (document.getElementById("authBranchPassword")?.value || "").trim();
 
   if (loginRole === "branch" && !branchId) {
     authGateStatus.textContent = "Enter Assigned Branch ID for Branch login.";
     return;
   }
 
-  authGateStatus.textContent = "Verifying workspace & pulling products, customers, bills, tables & KOTs...";
+  authGateStatus.textContent = "Verifying workspace & pulling branches, products, customers, bills, tables & KOTs...";
 
   const res = await window.posApi.authorizeClient({
     clientId,
@@ -1515,23 +2170,47 @@ btnAuthorizeClient.addEventListener("click", async () => {
 
   if (res.ok) {
     await reloadAndRefreshAll();
-    state.auth.role = loginRole === "branch" ? "branch" : "owner";
+
     if (loginRole === "branch") {
+      const matchingUsers = (state.branchUsers || []).filter(
+        (u) =>
+          u.is_active !== false &&
+          String(u.branch_id || "").trim().toLowerCase() === branchId.toLowerCase()
+      );
+      if (matchingUsers.length > 0) {
+        const matchedUser = matchingUsers.find((u) => {
+          const uMatch = !username || String(u.username || "").trim().toLowerCase() === username.toLowerCase();
+          const expectedPass = String(u.password || u.access_key || "").trim();
+          const pMatch = !expectedPass || expectedPass === branchPassword;
+          return uMatch && pMatch;
+        });
+        if (!matchedUser) {
+          await window.posApi.logoutClient();
+          await reloadAndRefreshAll();
+          authGateStatus.textContent = "Invalid branch username or password for this branch.";
+          return;
+        }
+      }
+      state.auth.role = "branch";
       state.auth.username = username;
       state.auth.assignedBranchId = branchId;
       state.auth.activeBranchId = branchId;
     } else {
+      state.auth.role = "owner";
       state.auth.username = username;
       state.auth.assignedBranchId = "";
       const firstBranch = getClientBranches()[0];
       state.auth.activeBranchId = firstBranch
-        ? String(firstBranch.branch_id || firstBranch.id || firstBranch.sync_id || "")
+        ? String(firstBranch.branch_id || firstBranch.id || firstBranch.sync_id || "").trim()
         : "";
     }
+
     selectedTable = null;
     draftLines = [];
+    saleCartLines = [];
+    activeSaleDraftId = null;
     await persist();
-    showTab("tab-tables");
+    showTab("tab-sale");
     showNotice(res.message);
   }
 });
@@ -1543,11 +2222,93 @@ btnLogoutClient.addEventListener("click", async () => {
   authAccessKey.value = "";
   const uEl = document.getElementById("authUsername");
   const bEl = document.getElementById("authBranchId");
+  const bpEl = document.getElementById("authBranchPassword");
   if (uEl) uEl.value = "";
   if (bEl) bEl.value = "";
+  if (bpEl) bpEl.value = "";
   authGateStatus.textContent = "";
   renderAll();
 });
+
+// --- OWNER BRANCH & BRANCH USER ADMIN HANDLERS ---
+const btnCreateBranchEl = document.getElementById("btnCreateBranch");
+if (btnCreateBranchEl) {
+  btnCreateBranchEl.addEventListener("click", async () => {
+    if (getUserRole() !== "owner") return;
+    const rawId = (document.getElementById("newBranchId")?.value || "").trim();
+    const rawName = (document.getElementById("newBranchName")?.value || "").trim();
+    if (!rawId || !rawName) {
+      showNotice("Enter both Branch ID and Branch Name");
+      return;
+    }
+    const cid = getClientId();
+    const exists = (state.branches || []).some(
+      (b) => String(b.branch_id || "").trim().toLowerCase() === rawId.toLowerCase()
+    );
+    const branchObj = {
+      id: rawId,
+      sync_id: `br-${rawId.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
+      client_id: cid,
+      branch_id: rawId,
+      branch_name: rawName,
+      is_active: true
+    };
+    if (exists) {
+      state.branches = state.branches.map((b) =>
+        String(b.branch_id || "").trim().toLowerCase() === rawId.toLowerCase() ? { ...b, ...branchObj } : b
+      );
+    } else {
+      state.branches.push(branchObj);
+    }
+    if (!state.auth.activeBranchId) {
+      state.auth.activeBranchId = rawId;
+    }
+    enqueueSync("branch", branchObj);
+    document.getElementById("newBranchId").value = "";
+    document.getElementById("newBranchName").value = "";
+    await persist();
+    showNotice(`Saved branch ${rawName} (${rawId})`);
+  });
+}
+
+const btnCreateBranchUserEl = document.getElementById("btnCreateBranchUser");
+if (btnCreateBranchUserEl) {
+  btnCreateBranchUserEl.addEventListener("click", async () => {
+    if (getUserRole() !== "owner") return;
+    const targetBid = (document.getElementById("newBranchUserBranchId")?.value || "").trim();
+    const uname = (document.getElementById("newBranchUsername")?.value || "").trim();
+    const pass = (document.getElementById("newBranchPassword")?.value || "").trim();
+    if (!targetBid || !uname || !pass) {
+      showNotice("Select branch and enter username & password");
+      return;
+    }
+    const cid = getClientId();
+    const userObj = {
+      id: `bu_${targetBid}_${uname}`,
+      sync_id: `bu-${targetBid.toLowerCase()}-${uname.toLowerCase()}`.replace(/[^a-z0-9-]+/g, "-"),
+      client_id: cid,
+      branch_id: targetBid,
+      username: uname,
+      password: pass,
+      role: "branch",
+      is_active: true
+    };
+    if (!Array.isArray(state.branchUsers)) state.branchUsers = [];
+    const idx = state.branchUsers.findIndex(
+      (u) =>
+        String(u.branch_id || "").trim().toLowerCase() === targetBid.toLowerCase() &&
+        String(u.username || "").trim().toLowerCase() === uname.toLowerCase()
+    );
+    if (idx >= 0) state.branchUsers[idx] = userObj;
+    else state.branchUsers.push(userObj);
+
+    enqueueSync("branch_user", userObj);
+    document.getElementById("newBranchUsername").value = "";
+    document.getElementById("newBranchPassword").value = "";
+    await persist();
+    showNotice(`Saved credentials for ${uname} (${targetBid})`);
+  });
+}
 
 btnSelectTakeaway.addEventListener("click", selectTakeaway);
 
@@ -1637,106 +2398,24 @@ btnGenerateBill.addEventListener("click", async () => {
     showNotice("Add items to generate a bill");
     return;
   }
+  const linesCopy = draftLines.map((l) => ({ ...l }));
+  const custName = (billCustomerName.value || "v").trim() || "v";
+  const payMethod = billPaymentMethod.value || "Cash";
+  const disc = Math.max(0, Number(billDiscount.value || 0));
+  const tblRef = selectedTable;
 
-  const now = new Date();
-  const dateStr = formatDateDDMMYYYY(now);
-  const timeStr = formatTimeHHMMSS(now);
-  const isoDate = now.toISOString().slice(0, 10);
-
-  const billedLines = draftLines.map((l) => ({ ...l }));
-  const subtotal = billedLines.reduce((acc, l) => acc + Number(l.price || 0) * Number(l.qty || 0), 0);
-  const discount = Math.min(subtotal, Math.max(0, Number(billDiscount.value || 0)));
-  const total = Math.max(0, subtotal - discount);
-  const customerName = (billCustomerName.value || "v").trim() || "v";
-  const paymentMethod = billPaymentMethod.value || "Cash";
-  const cashier = (state.company.cashierName || state.auth.username || state.auth.clientName || "Admin").trim();
-
-  const prefix = (state.company.name || "TB").replace(/[^A-Za-z]/g, "").slice(0, 2).toUpperCase() || "TB";
-  const monthTag = now.toLocaleString("en-US", { month: "short" }).toUpperCase();
-  const billNo = `${prefix} ${monthTag}${state.sales.length + 11630}`;
-  const syncId = `bill-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-
-  const formatted = buildFormattedReceipt({
-    billNo,
-    dateStr,
-    timeStr,
-    cashier,
-    customerName,
-    lines: billedLines,
-    discount,
-    paymentMethod
-  });
-
-  latestReceiptPayload = formatted;
-
-  const sale = stampBranchFields({
-    id: "S" + Date.now(),
-    sync_id: syncId,
-    receiptNo: billNo,
-    customerId: null,
-    customerName,
-    productName: billedLines.map((l) => `${l.name} x${l.qty}`).join(", "),
-    items: billedLines,
-    qty: billedLines.reduce((acc, l) => acc + Number(l.qty || 0), 0),
-    unitPrice: total,
-    subtotal,
-    discount,
-    total,
-    payment_method: paymentMethod,
-    date: isoDate,
-    timeStr,
-    billText: formatted.billText
-  });
-
-  deductSoldStock(billedLines);
-  state.sales.push(sale);
-  enqueueSync("sale", sale);
-
-  const prevCount = Number(state.appLock?.billsGeneratedCount || 0);
-  const nextCount = prevCount + 1;
-  const billDates = Array.isArray(state.appLock?.billDates) ? [...state.appLock.billDates] : [];
-  if (!billDates.includes(isoDate)) {
-    billDates.push(isoDate);
-  }
-  state.appLock = {
-    ...state.appLock,
-    billsGeneratedCount: nextCount,
-    billDates
-  };
-
-  if (selectedTable) {
-    if (selectedTable.active_kot_sync_id) {
-      const kot = state.kots.find((k) => k.sync_id === selectedTable.active_kot_sync_id);
-      if (kot) kot.status = "SETTLED";
-      enqueueSync("kot", {
-        sync_id: selectedTable.active_kot_sync_id,
-        table_sync_id: selectedTable.sync_id,
-        table_name: selectedTable.table_name,
-        status: "SETTLED",
-        items_json: "[]"
-      });
-    }
-    selectedTable.status = "EMPTY";
-    selectedTable.active_kot_sync_id = "";
-    stampBranchFields(selectedTable);
-    const idx = state.tables.findIndex((t) => t.sync_id === selectedTable.sync_id);
-    if (idx >= 0) state.tables[idx] = { ...selectedTable };
-    enqueueSync("table", selectedTable);
-  }
-
-  latestBillPreview.textContent = formatted.billText;
   draftLines = [];
   billDiscount.value = "0";
   selectedTable = null;
   document.getElementById("activeTargetLabel").textContent = "Takeaway";
-  receiptSaleSelect.value = sale.id;
 
-  await persist();
-  showNotice(`Bill ${billNo} generated — Sales, Receipt, Products, Dashboard & Report updated`);
-
-  if (state.printer && state.printer.autoPrintOnCharge) {
-    await triggerPrint(formatted);
-  }
+  await finalizeBill({
+    lines: linesCopy,
+    customerName: custName,
+    paymentMethod: payMethod,
+    discount: disc,
+    targetTable: tblRef
+  });
 });
 
 btnPrintFromBox.addEventListener("click", async () => {
@@ -1854,24 +2533,32 @@ btnSaveCompany.addEventListener("click", async () => {
 btnAddProduct.addEventListener("click", async () => {
   const name = prodName.value.trim();
   if (!name) return;
+  const barcodeVal = (document.getElementById("prodBarcode")?.value || "").trim();
   const prod = stampBranchFields({
     id: "P" + Date.now(),
     sync_id: `prod-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    barcode: barcodeVal,
     sku: prodSku.value.trim() || "SKU",
     name,
     purchasePrice: Number(prodBuy.value || 0),
     salePrice: Number(prodSell.value || 0),
     stock: Number(prodStock.value || 0),
-    image_base64: pendingProductImageBase64 || ""
+    image_base64: pendingProductImageBase64 || "",
+    barcode_image_base64: pendingBarcodeImageBase64 || ""
   });
   state.products.push(prod);
   enqueueSync("product", prod);
   prodName.value = prodSku.value = prodBuy.value = prodSell.value = prodStock.value = "";
+  const bcEl = document.getElementById("prodBarcode");
+  if (bcEl) bcEl.value = "";
   prodImageFile.value = "";
+  if (prodBarcodeImageFileEl) prodBarcodeImageFileEl.value = "";
   pendingProductImageBase64 = "";
+  pendingBarcodeImageBase64 = "";
   setProductImagePreview("");
+  setBarcodeImagePreview("");
   await persist();
-  showNotice(`Added ${prod.name} — Products, Dashboard, Billing, Purchase & Report updated`);
+  showNotice(`Added ${prod.name} to ${getBranchDisplayName(prod.branch_id)}`);
 });
 
 btnAddCustomer.addEventListener("click", async () => {
@@ -1987,7 +2674,7 @@ btnSyncCloud.addEventListener("click", async () => {
   const res = await window.posApi.syncNow();
   syncStatus.textContent = res.message;
   await reloadAndRefreshAll();
-  showNotice("Synced Products, Customers, Bills/Receipts, Tables, KOTs & Branches — All tabs updated");
+  showNotice("Synced Branches, Branch Users, Products, Customers, Bills/Receipts, Tables & KOTs");
 });
 
 (async function init() {
