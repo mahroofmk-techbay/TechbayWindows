@@ -19,12 +19,12 @@ const DEFAULT_SUPABASE_ANON_KEY =
   "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImlicWR1andrd2dxcHRhamdwamxsIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU2Nzk3ODMsImV4cCI6MjExMTI1NTc4M30.KmPNvy8aEnL3GyYS03lS0dW7slnRMaddIN0B0N_qw30";
 
 const defaultTables = [
-  { sync_id: "tbl-1", table_name: "Table 1", status: "EMPTY", active_kot_sync_id: "" },
-  { sync_id: "tbl-2", table_name: "Table 2", status: "EMPTY", active_kot_sync_id: "" },
-  { sync_id: "tbl-3", table_name: "Table 3", status: "EMPTY", active_kot_sync_id: "" },
-  { sync_id: "tbl-4", table_name: "Table 4", status: "EMPTY", active_kot_sync_id: "" },
-  { sync_id: "tbl-5", table_name: "Table 5", status: "EMPTY", active_kot_sync_id: "" },
-  { sync_id: "tbl-6", table_name: "Table 6", status: "EMPTY", active_kot_sync_id: "" }
+  { sync_id: "tbl-1", table_name: "Table 1", status: "EMPTY", active_kot_sync_id: "", branch_id: "" },
+  { sync_id: "tbl-2", table_name: "Table 2", status: "EMPTY", active_kot_sync_id: "", branch_id: "" },
+  { sync_id: "tbl-3", table_name: "Table 3", status: "EMPTY", active_kot_sync_id: "", branch_id: "" },
+  { sync_id: "tbl-4", table_name: "Table 4", status: "EMPTY", active_kot_sync_id: "", branch_id: "" },
+  { sync_id: "tbl-5", table_name: "Table 5", status: "EMPTY", active_kot_sync_id: "", branch_id: "" },
+  { sync_id: "tbl-6", table_name: "Table 6", status: "EMPTY", active_kot_sync_id: "", branch_id: "" }
 ];
 
 const defaultState = {
@@ -32,7 +32,11 @@ const defaultState = {
     authorized: false,
     clientId: "",
     clientName: "",
-    accessKey: ""
+    accessKey: "",
+    role: "owner",
+    username: "",
+    assignedBranchId: "",
+    activeBranchId: ""
   },
   appLock: {
     locked: false,
@@ -65,6 +69,8 @@ const defaultState = {
     cutPaper: true,
     autoPrintOnCharge: true
   },
+  branches: [],
+  branchUsers: [],
   products: [],
   customers: [],
   sales: [],
@@ -153,6 +159,8 @@ function getAppState() {
     appLock: evaluateAppLock(saved.appLock),
     company: { ...defaultState.company, ...(saved.company || {}) },
     printer: { ...defaultState.printer, ...(saved.printer || {}) },
+    branches: Array.isArray(saved.branches) ? saved.branches : [],
+    branchUsers: Array.isArray(saved.branchUsers) ? saved.branchUsers : [],
     products: Array.isArray(saved.products) ? saved.products : [],
     customers: Array.isArray(saved.customers) ? saved.customers : [],
     sales: Array.isArray(saved.sales) ? saved.sales : [],
@@ -216,10 +224,21 @@ function normalizeImageBase64(raw) {
   return raw.trim();
 }
 
-function mapQueueItemToSupabase(item, clientId) {
+function resolveBranchIdForSync(payload, state) {
+  const explicit = String(payload?.branch_id || payload?.branchId || "").trim();
+  if (explicit) return explicit;
+  const role = String(state?.auth?.role || "owner").toLowerCase();
+  if (role === "branch") {
+    return String(state?.auth?.assignedBranchId || state?.auth?.activeBranchId || "").trim();
+  }
+  return String(state?.auth?.activeBranchId || "").trim();
+}
+
+function mapQueueItemToSupabase(item, clientId, state) {
   const entity = (item.entity || "").toLowerCase();
   const p = item.payload || {};
   const nowIso = new Date().toISOString();
+  const branchId = resolveBranchIdForSync(p, state);
 
   if (entity === "product") {
     const syncId = p.sync_id || p.id || `prod-${crypto.randomUUID().slice(0, 8)}`;
@@ -229,6 +248,7 @@ function mapQueueItemToSupabase(item, clientId) {
       onConflict: "sync_id",
       row: {
         client_id: clientId,
+        branch_id: branchId || null,
         id: p.id || syncId,
         sync_id: syncId,
         name: p.name || "",
@@ -280,6 +300,7 @@ function mapQueueItemToSupabase(item, clientId) {
       onConflict: "sync_id",
       row: {
         client_id: clientId,
+        branch_id: branchId || null,
         id: p.id || syncId,
         sync_id: syncId,
         customer_name: p.customer_name || p.customerName || "Walk-in Customer",
@@ -304,6 +325,7 @@ function mapQueueItemToSupabase(item, clientId) {
       onConflict: "sync_id",
       row: {
         client_id: clientId,
+        branch_id: branchId || null,
         sync_id: syncId,
         table_name: p.table_name || p.name || "Table",
         status: p.status || "EMPTY",
@@ -320,6 +342,7 @@ function mapQueueItemToSupabase(item, clientId) {
       onConflict: "sync_id",
       row: {
         client_id: clientId,
+        branch_id: branchId || null,
         sync_id: syncId,
         table_sync_id: p.table_sync_id || "",
         table_name: p.table_name || "Takeaway",
@@ -334,11 +357,18 @@ function mapQueueItemToSupabase(item, clientId) {
   return null;
 }
 
-async function authorizeAndPullClient(clientId, accessKey) {
-  const cleanId = String(clientId || "").trim();
-  const cleanKey = String(accessKey || "").trim();
+async function authorizeAndPullClient(creds = {}) {
+  const cleanId = String(creds?.clientId || "").trim();
+  const cleanKey = String(creds?.accessKey || "").trim();
+  const requestedRole = String(creds?.role || "owner").trim().toLowerCase() === "branch" ? "branch" : "owner";
+  const username = String(creds?.username || "").trim();
+  const requestedBranchId = String(creds?.branchId || "").trim();
+
   if (!cleanId || !cleanKey) {
     return { ok: false, message: "Enter both Client ID and Access Key." };
+  }
+  if (requestedRole === "branch" && !requestedBranchId) {
+    return { ok: false, message: "Enter Assigned Branch ID for Branch login." };
   }
 
   const current = getAppState();
@@ -366,13 +396,23 @@ async function authorizeAndPullClient(clientId, accessKey) {
     }
 
     const clientName = rows[0].client_name || cleanId;
+    const assignedBranchId = requestedRole === "branch" ? requestedBranchId : "";
+    const activeBranchId =
+      requestedRole === "branch"
+        ? requestedBranchId
+        : String(current.auth?.activeBranchId || "").trim();
+
     saveAppState({
       ...current,
       auth: {
         authorized: true,
         clientId: cleanId,
         clientName,
-        accessKey: cleanKey
+        accessKey: cleanKey,
+        role: requestedRole,
+        username,
+        assignedBranchId,
+        activeBranchId
       },
       company: {
         ...current.company,
@@ -385,7 +425,9 @@ async function authorizeAndPullClient(clientId, accessKey) {
     return {
       ok: true,
       clientName,
-      message: `Authorized for ${clientName}. ${syncRes.message}`
+      role: requestedRole,
+      assignedBranchId,
+      message: `Authorized for ${clientName} (${requestedRole}). ${syncRes.message}`
     };
   } catch (err) {
     return { ok: false, message: err.message || "Network error during authorization." };
@@ -405,7 +447,7 @@ async function syncNowWithSupabase() {
   let pushedCount = 0;
 
   for (const item of state.syncQueue) {
-    const mapped = mapQueueItemToSupabase(item, clientId);
+    const mapped = mapQueueItemToSupabase(item, clientId, state);
     if (!mapped) continue;
 
     try {
@@ -428,6 +470,8 @@ async function syncNowWithSupabase() {
   state = saveAppState({ ...state, syncQueue: remainingQueue });
 
   const encodedClientId = encodeURIComponent(clientId);
+  let pulledBranches = 0;
+  let pulledBranchUsers = 0;
   let pulledProducts = 0;
   let pulledCustomers = 0;
   let pulledTables = 0;
@@ -435,6 +479,60 @@ async function syncNowWithSupabase() {
   let pulledBills = 0;
 
   try {
+    // 1. Pull branches for client_id (optional table if present in Supabase)
+    try {
+      const brRes = await fetch(`${restBase}/branches?client_id=eq.${encodedClientId}&select=*`, {
+        method: "GET",
+        headers: getHeaders(apiKey, false)
+      });
+      if (brRes.ok) {
+        const remoteBranches = await brRes.json();
+        if (Array.isArray(remoteBranches)) {
+          const mergedBranches = remoteBranches.map((rb, idx) => ({
+            id: rb.id || rb.branch_id || `BR_${idx + 1}`,
+            sync_id: rb.sync_id || rb.branch_id || rb.id || `br-${idx + 1}`,
+            client_id: rb.client_id || clientId,
+            branch_id: String(rb.branch_id || rb.id || `BR_${idx + 1}`).trim(),
+            branch_name: String(rb.branch_name || rb.name || rb.branch_id || `Branch ${idx + 1}`).trim(),
+            is_active: rb.is_active !== false
+          }));
+          state = saveAppState({ ...state, branches: mergedBranches });
+          pulledBranches = mergedBranches.length;
+
+          const role = String(state.auth?.role || "owner").toLowerCase();
+          if (role !== "branch") {
+            const currentActive = String(state.auth?.activeBranchId || "").trim();
+            const stillValid = mergedBranches.some((b) => b.branch_id === currentActive);
+            if (!stillValid && mergedBranches.length > 0) {
+              state = saveAppState({
+                ...state,
+                auth: {
+                  ...state.auth,
+                  activeBranchId: mergedBranches[0].branch_id
+                }
+              });
+            }
+          }
+        }
+      }
+    } catch (_) {}
+
+    // 2. Pull branch_users for client_id (optional table if present in Supabase)
+    try {
+      const buRes = await fetch(`${restBase}/branch_users?client_id=eq.${encodedClientId}&select=*`, {
+        method: "GET",
+        headers: getHeaders(apiKey, false)
+      });
+      if (buRes.ok) {
+        const remoteUsers = await buRes.json();
+        if (Array.isArray(remoteUsers)) {
+          pulledBranchUsers = remoteUsers.length;
+          state = saveAppState({ ...state, branchUsers: remoteUsers });
+        }
+      }
+    } catch (_) {}
+
+    // 3. Pull products
     const prodRes = await fetch(`${restBase}/products?client_id=eq.${encodedClientId}&select=*`, {
       method: "GET",
       headers: getHeaders(apiKey, false)
@@ -455,6 +553,8 @@ async function syncNowWithSupabase() {
           const mergedProd = {
             id: idx >= 0 ? localProducts[idx].id : rp.id || syncId || `P_${Date.now()}_${pulledProducts}`,
             sync_id: syncId || (idx >= 0 ? localProducts[idx].sync_id : ""),
+            client_id: rp.client_id || clientId,
+            branch_id: String(rp.branch_id ?? (idx >= 0 ? localProducts[idx].branch_id : "") ?? "").trim(),
             sku: idx >= 0 ? localProducts[idx].sku : rp.description || "SKU",
             name,
             category: rp.category || (idx >= 0 ? localProducts[idx].category : "General"),
@@ -471,6 +571,7 @@ async function syncNowWithSupabase() {
       }
     }
 
+    // 4. Pull customers
     const custRes = await fetch(`${restBase}/customers?client_id=eq.${encodedClientId}&select=*`, {
       method: "GET",
       headers: getHeaders(apiKey, false)
@@ -492,6 +593,7 @@ async function syncNowWithSupabase() {
           const mergedCust = {
             id: idx >= 0 ? localCustomers[idx].id : rc.id || syncId || `C_${Date.now()}_${pulledCustomers}`,
             sync_id: syncId || (idx >= 0 ? localCustomers[idx].sync_id : ""),
+            client_id: rc.client_id || clientId,
             name: name || (idx >= 0 ? localCustomers[idx].name : "Customer"),
             phone: String(rc.phone ?? (idx >= 0 ? localCustomers[idx].phone : "") ?? "").trim(),
             address: String(rc.address ?? (idx >= 0 ? localCustomers[idx].address : "") ?? "").trim(),
@@ -506,6 +608,7 @@ async function syncNowWithSupabase() {
       }
     }
 
+    // 5. Pull tables
     const tblRes = await fetch(`${restBase}/tables?client_id=eq.${encodedClientId}&select=*`, {
       method: "GET",
       headers: getHeaders(apiKey, false)
@@ -520,6 +623,8 @@ async function syncNowWithSupabase() {
           const idx = localTables.findIndex((lt) => lt.sync_id === syncId);
           const mergedTbl = {
             sync_id: syncId,
+            client_id: rt.client_id || clientId,
+            branch_id: String(rt.branch_id ?? (idx >= 0 ? localTables[idx].branch_id : "") ?? "").trim(),
             table_name: (rt.table_name || "Table").trim() || "Table",
             status: (rt.status || "EMPTY").trim().toUpperCase(),
             active_kot_sync_id: (rt.active_kot_sync_id || "").trim()
@@ -532,6 +637,7 @@ async function syncNowWithSupabase() {
       }
     }
 
+    // 6. Pull KOTs
     const kotRes = await fetch(`${restBase}/kots?client_id=eq.${encodedClientId}&select=*`, {
       method: "GET",
       headers: getHeaders(apiKey, false)
@@ -547,6 +653,8 @@ async function syncNowWithSupabase() {
           const idx = localKots.findIndex((lk) => lk.sync_id === syncId);
           const mergedKot = {
             sync_id: syncId,
+            client_id: rk.client_id || clientId,
+            branch_id: String(rk.branch_id ?? (idx >= 0 ? localKots[idx].branch_id : "") ?? "").trim(),
             table_sync_id: (rk.table_sync_id || "").trim(),
             table_name: (rk.table_name || "Takeaway").trim() || "Takeaway",
             status: (rk.status || "OPEN").trim().toUpperCase() === "SETTLED" ? "SETTLED" : "ACTIVE",
@@ -561,6 +669,7 @@ async function syncNowWithSupabase() {
       }
     }
 
+    // 7. Pull bills
     const billRes = await fetch(`${restBase}/bills?client_id=eq.${encodedClientId}&select=*`, {
       method: "GET",
       headers: getHeaders(apiKey, false)
@@ -599,6 +708,8 @@ async function syncNowWithSupabase() {
           const mergedSale = {
             id: idx >= 0 ? localSales[idx].id : rb.id || syncId,
             sync_id: syncId,
+            client_id: rb.client_id || clientId,
+            branch_id: String(rb.branch_id ?? (idx >= 0 ? localSales[idx].branch_id : "") ?? "").trim(),
             receiptNo:
               rb.receipt_no ||
               rb.receiptNo ||
@@ -633,7 +744,7 @@ async function syncNowWithSupabase() {
 
   return {
     ok: true,
-    message: `Synced (pushed ${pushedCount}; pulled ${pulledProducts} products, ${pulledCustomers} customers, ${pulledTables} tables, ${pulledKots} KOTs, ${pulledBills} bills; pending ${state.syncQueue.length})`
+    message: `Synced (pushed ${pushedCount}; pulled ${pulledBranches} branches, ${pulledBranchUsers} users, ${pulledProducts} products, ${pulledCustomers} customers, ${pulledTables} tables, ${pulledKots} KOTs, ${pulledBills} bills; pending ${state.syncQueue.length})`
   };
 }
 
@@ -853,7 +964,7 @@ ipcMain.handle("pos:unlock-app", (_event, code) => {
 });
 
 ipcMain.handle("pos:authorize-client", async (_event, creds) => {
-  return await authorizeAndPullClient(creds?.clientId, creds?.accessKey);
+  return await authorizeAndPullClient(creds || {});
 });
 
 ipcMain.handle("pos:logout-client", () => {
@@ -864,7 +975,11 @@ ipcMain.handle("pos:logout-client", () => {
       authorized: false,
       clientId: "",
       clientName: "",
-      accessKey: ""
+      accessKey: "",
+      role: "owner",
+      username: "",
+      assignedBranchId: "",
+      activeBranchId: ""
     }
   });
   return true;
