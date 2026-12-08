@@ -1,38 +1,36 @@
 const { app, BrowserWindow, ipcMain } = require("electron");
 const path = require("path");
 const fs = require("fs");
-const os = require("os");
 const net = require("net");
+const os = require("os");
 const { execFile } = require("child_process");
-const crypto = require("crypto");
-const Store = require("electron-store");
 
-const store = new Store({
-  name: "techbay-pos-store"
-});
+const DATA_FILE = path.join(app.getPath("userData"), "pos-data.json");
 
-const APP_LOCK_CODE = "261086mahroofmk";
-const BILL_LOCK_THRESHOLD = 5;
-
-const DEFAULT_SUPABASE_URL = "https://ibqdujwkwgqptajgpjll.supabase.co/rest/v1";
+const DEFAULT_SUPABASE_URL = "https://twhnslhtzckcslpbmjip.supabase.co";
 const DEFAULT_SUPABASE_ANON_KEY =
-  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImlicWR1andrd2dxcHRhamdwamxsIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU2Nzk3ODMsImV4cCI6MjExMTI1NTc4M30.KmPNvy8aEnL3GyYS03lS0dW7slnRMaddIN0B0N_qw30";
+  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR3aG5zbGh0emNrY3NscGJtamlwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjE2MDk5NTYsImV4cCI6MjA3NzE4NTk1Nn0.y52q9p5e_U07O4aQ44V-u1hZ02aC6B07i7_N95A85iQ";
 
-const defaultTables = [
-  { sync_id: "tbl-1", table_name: "Table 1", status: "EMPTY", active_kot_sync_id: "", branch_id: "" },
-  { sync_id: "tbl-2", table_name: "Table 2", status: "EMPTY", active_kot_sync_id: "", branch_id: "" },
-  { sync_id: "tbl-3", table_name: "Table 3", status: "EMPTY", active_kot_sync_id: "", branch_id: "" },
-  { sync_id: "tbl-4", table_name: "Table 4", status: "EMPTY", active_kot_sync_id: "", branch_id: "" },
-  { sync_id: "tbl-5", table_name: "Table 5", status: "EMPTY", active_kot_sync_id: "", branch_id: "" },
-  { sync_id: "tbl-6", table_name: "Table 6", status: "EMPTY", active_kot_sync_id: "", branch_id: "" }
-];
+const BILL_LOCK_THRESHOLD = 5;
+const UNLOCK_CODE = "151292694";
 
-const defaultState = {
+const SYNCED_ENTITIES = new Set([
+  "product",
+  "customer",
+  "sale",
+  "bill",
+  "receipt",
+  "table",
+  "kot",
+  "branch",
+  "branch_user"
+]);
+
+const DEFAULT_STATE = {
   auth: {
     authorized: false,
     clientId: "",
     clientName: "",
-    accessKey: "",
     role: "owner",
     username: "",
     assignedBranchId: "",
@@ -43,17 +41,17 @@ const defaultState = {
     reason: "",
     billsGeneratedCount: 0,
     billDates: [],
-    unlockedAnnualKeys: []
+    lastUnlockedAt: null
   },
   company: {
-    name: "Techbay Store",
-    tagline: "",
-    phone: "",
-    gstin: "",
-    taxId: "",
-    cashierName: "Admin",
+    name: "UDUPI GARDEN",
+    tagline: "VEG RESTAURANT",
+    address: "NEAR BUS STAND PUTTUR - 574201",
+    phone: "9448169086",
+    gstin: "29AAKFU0123A1Z5",
+    cashierName: "udupi garden",
     gstRate: 5,
-    address: "",
+    taxId: "",
     cloudEndpoint: DEFAULT_SUPABASE_URL,
     cloudApiKey: DEFAULT_SUPABASE_ANON_KEY
   },
@@ -71,323 +69,620 @@ const defaultState = {
   },
   branches: [],
   branchUsers: [],
+  tables: [],
+  kots: [],
+  saleDrafts: [],
   products: [],
   customers: [],
-  sales: [],
-  saleReturns: [],
   purchases: [],
   purchaseReturns: [],
   expenses: [],
-  tables: defaultTables,
-  kots: [],
+  sales: [],
+  saleReturns: [],
   syncQueue: []
 };
 
-let mainWindow = null;
-
-function toMonthDay(dateInput) {
-  const d = dateInput ? new Date(dateInput) : new Date();
-  if (Number.isNaN(d.getTime())) return "";
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const dd = String(d.getDate()).padStart(2, "0");
-  return `${mm}-${dd}`;
-}
-
-function evaluateAppLock(rawLock, now = new Date()) {
-  const lock = {
-    ...defaultState.appLock,
-    ...(rawLock || {}),
-    billDates: Array.isArray(rawLock?.billDates) ? [...rawLock.billDates] : [],
-    unlockedAnnualKeys: Array.isArray(rawLock?.unlockedAnnualKeys) ? [...rawLock.unlockedAnnualKeys] : []
+function sanitizeSyncedData(raw) {
+  const merged = {
+    ...DEFAULT_STATE,
+    ...raw,
+    auth: {
+      ...DEFAULT_STATE.auth,
+      ...(raw.auth || {})
+    },
+    appLock: {
+      ...DEFAULT_STATE.appLock,
+      ...(raw.appLock || {}),
+      billsGeneratedCount: Number(raw.appLock?.billsGeneratedCount || 0),
+      billDates: Array.isArray(raw.appLock?.billDates) ? raw.appLock.billDates : []
+    },
+    company: {
+      ...DEFAULT_STATE.company,
+      ...(raw.company || {}),
+      cloudEndpoint: (raw.company && raw.company.cloudEndpoint) || DEFAULT_SUPABASE_URL,
+      cloudApiKey: (raw.company && raw.company.cloudApiKey) || DEFAULT_SUPABASE_ANON_KEY
+    },
+    printer: { ...DEFAULT_STATE.printer, ...(raw.printer || {}) },
+    branches: Array.isArray(raw.branches) ? raw.branches : [],
+    branchUsers: Array.isArray(raw.branchUsers) ? raw.branchUsers : [],
+    tables: Array.isArray(raw.tables) ? raw.tables : [],
+    kots: Array.isArray(raw.kots) ? raw.kots : [],
+    saleDrafts: Array.isArray(raw.saleDrafts) ? raw.saleDrafts : [],
+    products: Array.isArray(raw.products) ? raw.products : [],
+    customers: Array.isArray(raw.customers) ? raw.customers : [],
+    purchases: Array.isArray(raw.purchases) ? raw.purchases : [],
+    purchaseReturns: Array.isArray(raw.purchaseReturns) ? raw.purchaseReturns : [],
+    expenses: Array.isArray(raw.expenses) ? raw.expenses : [],
+    sales: Array.isArray(raw.sales) ? raw.sales : [],
+    saleReturns: Array.isArray(raw.saleReturns) ? raw.saleReturns : [],
+    syncQueue: Array.isArray(raw.syncQueue)
+      ? raw.syncQueue.filter((q) => q && SYNCED_ENTITIES.has(String(q.entity || "").toLowerCase()))
+      : []
   };
 
-  if (lock.locked === false && Number(lock.billsGeneratedCount || 0) < BILL_LOCK_THRESHOLD) {
-    const todayMmDd = `${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-    const annualKey = `${now.getFullYear()}-${todayMmDd}`;
-    if (lock.unlockedAnnualKeys.includes(annualKey)) {
-      return {
-        ...lock,
-        locked: false,
-        reason: ""
-      };
+  if (Number(merged.appLock.billsGeneratedCount || 0) >= BILL_LOCK_THRESHOLD) {
+    merged.appLock.locked = true;
+    merged.appLock.reason = `Generated ${merged.appLock.billsGeneratedCount} bills. Enter unlock code to continue.`;
+  }
+
+  return merged;
+}
+
+function readData() {
+  try {
+    if (!fs.existsSync(DATA_FILE)) {
+      fs.writeFileSync(DATA_FILE, JSON.stringify(DEFAULT_STATE, null, 2));
+      return JSON.parse(JSON.stringify(DEFAULT_STATE));
     }
+    const raw = JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
+    return sanitizeSyncedData(raw);
+  } catch {
+    return JSON.parse(JSON.stringify(DEFAULT_STATE));
   }
+}
 
-  const count = Number(lock.billsGeneratedCount || 0);
-  if (count >= BILL_LOCK_THRESHOLD) {
-    return {
-      ...lock,
-      locked: true,
-      reason: `App locked after ${count} bills generated. Enter unlock code to continue.`
-    };
-  }
+function writeData(data) {
+  const clean = sanitizeSyncedData(data);
+  fs.writeFileSync(DATA_FILE, JSON.stringify(clean, null, 2));
+  return clean;
+}
 
-  const todayMmDd = `${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-  const currentYear = String(now.getFullYear());
-  const annualKey = `${currentYear}-${todayMmDd}`;
-
-  const matchedBillDate = lock.billDates.find((entry) => {
-    const rawDate = typeof entry === "string" ? entry : entry?.date;
-    if (!rawDate) return false;
-    const billYear = String(rawDate).slice(0, 4);
-    const billMmDd = toMonthDay(rawDate);
-    return billMmDd === todayMmDd && billYear && billYear !== currentYear;
-  });
-
-  if (matchedBillDate && !lock.unlockedAnnualKeys.includes(annualKey)) {
-    const displayDate = typeof matchedBillDate === "string" ? matchedBillDate : matchedBillDate.date;
-    return {
-      ...lock,
-      locked: true,
-      reason: `Annual lock triggered on bill date anniversary (${todayMmDd}, originally billed ${displayDate}).`
-    };
-  }
-
+function getSupabaseHeaders(apiKey, extra = {}) {
   return {
-    ...lock,
-    locked: Boolean(lock.locked),
-    reason: lock.locked ? lock.reason || "Application locked." : ""
-  };
-}
-
-function getAppState() {
-  const saved = store.get("posState", {});
-  return {
-    ...defaultState,
-    ...saved,
-    auth: { ...defaultState.auth, ...(saved.auth || {}) },
-    appLock: evaluateAppLock(saved.appLock),
-    company: { ...defaultState.company, ...(saved.company || {}) },
-    printer: { ...defaultState.printer, ...(saved.printer || {}) },
-    branches: Array.isArray(saved.branches) ? saved.branches : [],
-    branchUsers: Array.isArray(saved.branchUsers) ? saved.branchUsers : [],
-    products: Array.isArray(saved.products) ? saved.products : [],
-    customers: Array.isArray(saved.customers) ? saved.customers : [],
-    sales: Array.isArray(saved.sales) ? saved.sales : [],
-    saleReturns: Array.isArray(saved.saleReturns) ? saved.saleReturns : [],
-    purchases: Array.isArray(saved.purchases) ? saved.purchases : [],
-    purchaseReturns: Array.isArray(saved.purchaseReturns) ? saved.purchaseReturns : [],
-    expenses: Array.isArray(saved.expenses) ? saved.expenses : [],
-    tables: Array.isArray(saved.tables) && saved.tables.length ? saved.tables : [...defaultTables],
-    kots: Array.isArray(saved.kots) ? saved.kots : [],
-    syncQueue: Array.isArray(saved.syncQueue) ? saved.syncQueue : []
-  };
-}
-
-function saveAppState(nextState) {
-  const merged = getAppState();
-  const updated = {
-    ...merged,
-    ...(nextState || {}),
-    auth: { ...merged.auth, ...((nextState && nextState.auth) || {}) },
-    appLock: evaluateAppLock({ ...merged.appLock, ...((nextState && nextState.appLock) || {}) }),
-    company: { ...merged.company, ...((nextState && nextState.company) || {}) },
-    printer: { ...merged.printer, ...((nextState && nextState.printer) || {}) }
-  };
-  store.set("posState", updated);
-  return updated;
-}
-
-function getSupabaseConfig(state) {
-  const rawBase = (state.company && state.company.cloudEndpoint) || DEFAULT_SUPABASE_URL;
-  const trimmedBase = rawBase.trim().replace(/\/+$/, "");
-  const restBase = trimmedBase.endsWith("/rest/v1") ? trimmedBase : `${trimmedBase}/rest/v1`;
-  const apiKey = ((state.company && state.company.cloudApiKey) || DEFAULT_SUPABASE_ANON_KEY).trim();
-  return { restBase, apiKey };
-}
-
-function getHeaders(apiKey, includePrefer = false) {
-  const headers = {
+    "Content-Type": "application/json",
     apikey: apiKey,
-    Authorization: `Bearer ${apiKey}`
+    Authorization: `Bearer ${apiKey}`,
+    ...extra
   };
-  if (includePrefer) {
-    headers["Content-Type"] = "application/json";
-    headers["Prefer"] = "resolution=merge-duplicates,return=representation";
+}
+
+function escapeXml(str) {
+  return String(str || "")
+    .replace(/&/g, "&")
+    .replace(/</g, "<")
+    .replace(/>/g, ">")
+    .replace(/"/g, """);
+}
+
+function formatDateForReceipt(rawDate) {
+  const s = String(rawDate || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    const [y, m, d] = s.split("-");
+    return `${d}-${m}-${y}`;
   }
-  return headers;
+  return s || new Date().toISOString().slice(0, 10);
 }
 
-function parseJsonArray(raw) {
-  if (Array.isArray(raw)) return raw;
-  if (typeof raw === "string" && raw.trim()) {
-    try {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed;
-    } catch (_) {}
+// --- SUPABASE SCHEMA MAPPERS ---
+function toSupabaseRow(entity, payload, clientId, defaultBranchId = "") {
+  const cleanEntity = String(entity || "").toLowerCase();
+  const branchId = String(payload.branch_id || payload.branchId || defaultBranchId || "").trim();
+
+  if (cleanEntity === "branch") {
+    const bid = String(payload.branch_id || payload.id || "").trim();
+    const syncId = payload.sync_id || `br-${bid.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+    return {
+      table: "branches",
+      row: {
+        sync_id: syncId,
+        client_id: clientId,
+        branch_id: bid,
+        branch_name: String(payload.branch_name || payload.name || bid).trim(),
+        is_active: payload.is_active !== false
+      }
+    };
   }
-  return [];
-}
 
-function normalizeImageBase64(raw) {
-  if (typeof raw !== "string") return "";
-  return raw.trim();
-}
-
-function resolveBranchIdForSync(payload, state) {
-  const explicit = String(payload?.branch_id || payload?.branchId || "").trim();
-  if (explicit) return explicit;
-  const role = String(state?.auth?.role || "owner").toLowerCase();
-  if (role === "branch") {
-    return String(state?.auth?.assignedBranchId || state?.auth?.activeBranchId || "").trim();
+  if (cleanEntity === "branch_user") {
+    const bid = String(payload.branch_id || branchId || "").trim();
+    const uname = String(payload.username || "").trim();
+    const syncId = payload.sync_id || `bu-${bid.toLowerCase()}-${uname.toLowerCase()}`.replace(/[^a-z0-9-]+/g, "-");
+    return {
+      table: "branch_users",
+      row: {
+        sync_id: syncId,
+        client_id: clientId,
+        branch_id: bid,
+        username: uname,
+        password: String(payload.password || "").trim(),
+        role: String(payload.role || "branch").trim(),
+        is_active: payload.is_active !== false
+      }
+    };
   }
-  return String(state?.auth?.activeBranchId || "").trim();
-}
 
-function mapQueueItemToSupabase(item, clientId, state) {
-  const entity = (item.entity || "").toLowerCase();
-  const p = item.payload || {};
-  const nowIso = new Date().toISOString();
-  const branchId = resolveBranchIdForSync(p, state);
-
-  if (entity === "product") {
-    const syncId = p.sync_id || p.id || `prod-${crypto.randomUUID().slice(0, 8)}`;
-    const imageBase64 = normalizeImageBase64(p.image_base64 ?? p.imageBase64 ?? "");
+  if (cleanEntity === "product") {
+    const slug = String(payload.name || "item")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "item";
+    const syncId = payload.sync_id || `prod-${slug}-${payload.id || Date.now()}`;
+    const row = {
+      sync_id: syncId,
+      client_id: clientId,
+      name: String(payload.name || "").trim(),
+      price: Number(payload.salePrice ?? payload.price ?? 0),
+      purchase_price: Number(payload.purchasePrice ?? payload.purchase_price ?? 0),
+      stock: Number(payload.stock ?? 0),
+      sku: String(payload.sku || "").trim(),
+      barcode: String(payload.barcode || "").trim(),
+      image_base64: String(payload.image_base64 || payload.imageBase64 || "").trim(),
+      barcode_image_base64: String(payload.barcode_image_base64 || payload.barcodeImageBase64 || "").trim()
+    };
+    if (branchId) row.branch_id = branchId;
     return {
       table: "products",
-      onConflict: "sync_id",
-      row: {
-        client_id: clientId,
-        branch_id: branchId || null,
-        id: p.id || syncId,
-        sync_id: syncId,
-        name: p.name || "",
-        category: p.category || "General",
-        description: p.description || p.sku || "",
-        cost: Number(p.cost ?? p.purchasePrice ?? 0),
-        price: Number(p.price ?? p.salePrice ?? 0),
-        stock: Number(p.stock ?? 0),
-        unit_type: p.unit_type || "PIECE",
-        unit_scale: p.unit_scale || "pcs",
-        image_base64: imageBase64 || null,
-        updated_at: nowIso
-      }
+      row
     };
   }
 
-  if (entity === "customer") {
-    const cleanName = String(p.name || "").trim();
-    const fallbackSlug = cleanName
-      ? `cust-${cleanName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`
-      : `cust-${crypto.randomUUID().slice(0, 8)}`;
-    const syncId = String(p.sync_id || p.id || fallbackSlug).trim();
+  if (cleanEntity === "customer") {
+    const slug = String(payload.name || "cust")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "cust";
+    const syncId = payload.sync_id || `cust-${slug}-${payload.id || Date.now()}`;
+    const row = {
+      sync_id: syncId,
+      client_id: clientId,
+      name: String(payload.name || "").trim(),
+      phone: String(payload.phone || "").trim(),
+      address: String(payload.address || "").trim(),
+      notes: String(payload.notes || "").trim()
+    };
+    if (branchId) row.branch_id = branchId;
     return {
       table: "customers",
-      onConflict: "sync_id",
-      row: {
-        client_id: clientId,
-        sync_id: syncId,
-        name: cleanName,
-        phone: String(p.phone || "").trim(),
-        address: String(p.address || "").trim(),
-        notes: String(p.notes || "").trim(),
-        created_at: p.created_at || p.date || nowIso,
-        updated_at: nowIso
-      }
+      row
     };
   }
 
-  if (entity === "sale" || entity === "bill" || entity === "receipt") {
-    const syncId = p.sync_id || p.id || `sale-${crypto.randomUUID().slice(0, 8)}`;
-    const subtotal = Number(p.subtotal ?? p.total ?? 0);
-    const discount = Number(p.discount ?? 0);
-    const finalTotal = Number(p.final_total ?? p.total ?? Math.max(0, subtotal - discount));
-    const method = p.payment_method || "Cash";
-    const isCredit = method.toLowerCase() === "credit";
-    const itemsList = Array.isArray(p.items) ? p.items : parseJsonArray(p.items_json);
+  if (cleanEntity === "sale" || cleanEntity === "bill" || cleanEntity === "receipt") {
+    const syncId = payload.sync_id || `bill-${payload.receiptNo || payload.id || Date.now()}`;
+    const itemsArr = Array.isArray(payload.items) && payload.items.length > 0
+      ? payload.items.map((it) => ({
+          name: it.name,
+          barcode: it.barcode || "",
+          sku: it.sku || "",
+          qty: Number(it.qty || 1),
+          price: Number(it.price || 0)
+        }))
+      : [
+          {
+            name: payload.productName || "Item",
+            qty: Number(payload.qty || 1),
+            price: Number(payload.unitPrice ?? payload.total ?? 0)
+          }
+        ];
+
+    const row = {
+      sync_id: syncId,
+      client_id: clientId,
+      receipt_no: String(payload.receiptNo || payload.receipt_no || syncId),
+      customer_name: String(payload.customerName || payload.customer_name || "v"),
+      total: Number(payload.total || 0),
+      subtotal: Number(payload.subtotal ?? payload.total ?? 0),
+      discount: Number(payload.discount || 0),
+      payment_method: String(payload.payment_method || "Cash"),
+      bill_date: String(payload.date || new Date().toISOString().slice(0, 10)),
+      time_str: String(payload.timeStr || ""),
+      items_json: JSON.stringify(itemsArr)
+    };
+    if (branchId) row.branch_id = branchId;
     return {
       table: "bills",
-      onConflict: "sync_id",
-      row: {
-        client_id: clientId,
-        branch_id: branchId || null,
-        id: p.id || syncId,
-        sync_id: syncId,
-        customer_name: p.customer_name || p.customerName || "Walk-in Customer",
-        subtotal,
-        discount,
-        final_total: finalTotal,
-        paid_amount: Number(p.paid_amount ?? (isCredit ? 0 : finalTotal)),
-        credit_due: Number(p.credit_due ?? (isCredit ? finalTotal : 0)),
-        payment_method: method,
-        items_json: JSON.stringify(itemsList),
-        created_at: p.created_at || p.date || nowIso,
-        status: p.status || "COMPLETED",
-        bill_text: p.bill_text || p.billText || ""
-      }
+      row
     };
   }
 
-  if (entity === "table") {
-    const syncId = p.sync_id || p.id || `tbl-${crypto.randomUUID().slice(0, 8)}`;
+  if (cleanEntity === "table") {
+    const tName = String(payload.table_name || "Table").trim();
+    const slug = tName.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "table";
+    const syncId = payload.sync_id || `tbl-${slug}`;
+    const row = {
+      sync_id: syncId,
+      client_id: clientId,
+      table_name: tName,
+      status: String(payload.status || "EMPTY").toUpperCase(),
+      active_kot_sync_id: String(payload.active_kot_sync_id || "")
+    };
+    if (branchId) row.branch_id = branchId;
     return {
       table: "tables",
-      onConflict: "sync_id",
-      row: {
-        client_id: clientId,
-        branch_id: branchId || null,
-        sync_id: syncId,
-        table_name: p.table_name || p.name || "Table",
-        status: p.status || "EMPTY",
-        active_kot_sync_id: p.active_kot_sync_id || "",
-        updated_at: nowIso
-      }
+      row
     };
   }
 
-  if (entity === "kot") {
-    const syncId = p.sync_id || p.id || crypto.randomUUID();
+  if (cleanEntity === "kot") {
+    const syncId = payload.sync_id || `kot-${Date.now()}`;
+    const itemsJson = typeof payload.items_json === "string"
+      ? payload.items_json
+      : JSON.stringify(Array.isArray(payload.items) ? payload.items : []);
+    const row = {
+      sync_id: syncId,
+      client_id: clientId,
+      table_sync_id: String(payload.table_sync_id || ""),
+      table_name: String(payload.table_name || "Takeaway"),
+      status: String(payload.status || "OPEN").toUpperCase(),
+      items_json: itemsJson
+    };
+    if (branchId) row.branch_id = branchId;
     return {
       table: "kots",
-      onConflict: "sync_id",
-      row: {
-        client_id: clientId,
-        branch_id: branchId || null,
-        sync_id: syncId,
-        table_sync_id: p.table_sync_id || "",
-        table_name: p.table_name || "Takeaway",
-        status: p.status || "OPEN",
-        items_json: typeof p.items_json === "string" ? p.items_json : JSON.stringify(p.items || []),
-        created_at: p.created_at || nowIso,
-        updated_at: nowIso
-      }
+      row
     };
   }
 
   return null;
 }
 
-async function authorizeAndPullClient(creds = {}) {
-  const cleanId = String(creds?.clientId || "").trim();
-  const cleanKey = String(creds?.accessKey || "").trim();
-  const requestedRole = String(creds?.role || "owner").trim().toLowerCase() === "branch" ? "branch" : "owner";
-  const username = String(creds?.username || "").trim();
-  const requestedBranchId = String(creds?.branchId || "").trim();
+async function upsertSupabaseWithFallback(endpoint, headers, table, row) {
+  let res = await fetch(`${endpoint}/rest/v1/${table}?on_conflict=sync_id`, {
+    method: "POST",
+    headers: {
+      ...headers,
+      Prefer: "resolution=merge-duplicates,return=minimal"
+    },
+    body: JSON.stringify(row)
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    const optionalCols = [
+      "branch_id",
+      "barcode",
+      "barcode_image_base64",
+      "image_base64",
+      "purchase_price",
+      "sku",
+      "notes",
+      "subtotal",
+      "discount",
+      "payment_method",
+      "time_str"
+    ];
+    let stripped = false;
+    const retryRow = { ...row };
+    for (const col of optionalCols) {
+      if (errText.includes(col) && col in retryRow) {
+        delete retryRow[col];
+        stripped = true;
+      }
+    }
+    if (stripped) {
+      res = await fetch(`${endpoint}/rest/v1/${table}?on_conflict=sync_id`, {
+        method: "POST",
+        headers: {
+          ...headers,
+          Prefer: "resolution=merge-duplicates,return=minimal"
+        },
+        body: JSON.stringify(retryRow)
+      });
+      if (!res.ok) {
+        const retryErr = await res.text();
+        throw new Error(`${table} sync error (${res.status}): ${retryErr}`);
+      }
+      return;
+    }
+    throw new Error(`${table} sync error (${res.status}): ${errText}`);
+  }
+}
+
+async function pullRemoteWorkspaceData(endpoint, headers, clientId, state) {
+  const encodedClient = encodeURIComponent(clientId);
+
+  const [
+    prodRes,
+    custRes,
+    billRes,
+    tblRes,
+    kotRes,
+    branchRes,
+    branchUsersRes
+  ] = await Promise.all([
+    fetch(`${endpoint}/rest/v1/products?client_id=eq.${encodedClient}&select=*`, { headers }),
+    fetch(`${endpoint}/rest/v1/customers?client_id=eq.${encodedClient}&select=*`, { headers }),
+    fetch(`${endpoint}/rest/v1/bills?client_id=eq.${encodedClient}&select=*`, { headers }),
+    fetch(`${endpoint}/rest/v1/tables?client_id=eq.${encodedClient}&select=*`, { headers }),
+    fetch(`${endpoint}/rest/v1/kots?client_id=eq.${encodedClient}&select=*`, { headers }),
+    fetch(`${endpoint}/rest/v1/branches?client_id=eq.${encodedClient}&select=*`, { headers }).catch(() => null),
+    fetch(`${endpoint}/rest/v1/branch_users?client_id=eq.${encodedClient}&select=*`, { headers }).catch(() => null)
+  ]);
+
+  let pulledProducts = 0;
+  let pulledCustomers = 0;
+  let pulledBills = 0;
+  let pulledTables = 0;
+  let pulledKots = 0;
+  let pulledBranches = 0;
+
+  if (branchRes && branchRes.ok) {
+    const remoteBranches = await branchRes.json();
+    if (Array.isArray(remoteBranches)) {
+      for (const rb of remoteBranches) {
+        const bid = String(rb.branch_id || rb.id || rb.sync_id || "").trim();
+        if (!bid) continue;
+        const bname = String(rb.branch_name || rb.name || bid).trim();
+        const existingIdx = state.branches.findIndex(
+          (lb) =>
+            (rb.sync_id && lb.sync_id === rb.sync_id) ||
+            String(lb.branch_id || lb.id || "").trim() === bid
+        );
+        const mappedBranch = {
+          id: rb.id || bid,
+          sync_id: rb.sync_id || `br-${bid}`,
+          client_id: clientId,
+          branch_id: bid,
+          branch_name: bname,
+          is_active: rb.is_active !== false
+        };
+        if (existingIdx >= 0) {
+          state.branches[existingIdx] = { ...state.branches[existingIdx], ...mappedBranch };
+        } else {
+          state.branches.push(mappedBranch);
+          pulledBranches++;
+        }
+      }
+    }
+  }
+
+  if (branchUsersRes && branchUsersRes.ok) {
+    const remoteUsers = await branchUsersRes.json();
+    if (Array.isArray(remoteUsers)) {
+      state.branchUsers = remoteUsers.map((ru) => ({
+        id: ru.id || ru.sync_id || `bu_${ru.branch_id}_${ru.username}`,
+        sync_id: ru.sync_id || `bu-${ru.branch_id}-${ru.username}`,
+        client_id: clientId,
+        branch_id: String(ru.branch_id || "").trim(),
+        username: String(ru.username || "").trim(),
+        password: String(ru.password || "").trim(),
+        role: String(ru.role || "branch").trim().toLowerCase(),
+        is_active: ru.is_active !== false
+      }));
+    }
+  }
+
+  // Products: branch-aware deduplication (match by sync_id OR (name + branch_id))
+  if (prodRes.ok) {
+    const remoteProds = await prodRes.json();
+    if (Array.isArray(remoteProds)) {
+      for (const rp of remoteProds) {
+        const name = String(rp.name || "").trim();
+        if (!name) continue;
+        const remoteBranchId = String(rp.branch_id || "").trim();
+        const existingIdx = state.products.findIndex((lp) => {
+          if (rp.sync_id && lp.sync_id === rp.sync_id) return true;
+          const localBranchId = String(lp.branch_id || "").trim();
+          return (
+            lp.name.trim().toLowerCase() === name.toLowerCase() &&
+            localBranchId === remoteBranchId
+          );
+        });
+        const mappedProd = {
+          id: existingIdx >= 0 ? state.products[existingIdx].id : rp.sync_id || `P_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          sync_id: rp.sync_id || `prod-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
+          client_id: clientId,
+          branch_id: remoteBranchId,
+          barcode: String(rp.barcode ?? (existingIdx >= 0 ? state.products[existingIdx].barcode : "") ?? "").trim(),
+          sku: rp.sku || (existingIdx >= 0 ? state.products[existingIdx].sku : "SKU"),
+          name,
+          purchasePrice: Number(rp.purchase_price ?? (existingIdx >= 0 ? state.products[existingIdx].purchasePrice : 0)),
+          salePrice: Number(rp.price ?? 0),
+          stock: Number(rp.stock ?? 0),
+          image_base64: String(rp.image_base64 ?? (existingIdx >= 0 ? state.products[existingIdx].image_base64 : "") ?? ""),
+          barcode_image_base64: String(
+            rp.barcode_image_base64 ?? (existingIdx >= 0 ? state.products[existingIdx].barcode_image_base64 : "") ?? ""
+          )
+        };
+        if (existingIdx >= 0) {
+          state.products[existingIdx] = mappedProd;
+        } else {
+          state.products.push(mappedProd);
+          pulledProducts++;
+        }
+      }
+    }
+  }
+
+  // Customers: full bidirectional pull by sync_id or (name + phone)
+  if (custRes.ok) {
+    const remoteCusts = await custRes.json();
+    if (Array.isArray(remoteCusts)) {
+      for (const rc of remoteCusts) {
+        const name = String(rc.name || "").trim();
+        if (!name) continue;
+        const phone = String(rc.phone || "").trim();
+        const existingIdx = state.customers.findIndex(
+          (lc) =>
+            (rc.sync_id && lc.sync_id === rc.sync_id) ||
+            (lc.name.trim().toLowerCase() === name.toLowerCase() && String(lc.phone || "").trim() === phone)
+        );
+        const mappedCust = {
+          id: existingIdx >= 0 ? state.customers[existingIdx].id : rc.sync_id || `C_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          sync_id: rc.sync_id || `cust-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
+          client_id: clientId,
+          branch_id: String(rc.branch_id || "").trim(),
+          name,
+          phone,
+          address: String(rc.address || "").trim(),
+          notes: String(rc.notes || "").trim()
+        };
+        if (existingIdx >= 0) {
+          state.customers[existingIdx] = mappedCust;
+        } else {
+          state.customers.push(mappedCust);
+          pulledCustomers++;
+        }
+      }
+    }
+  }
+
+  // Bills
+  if (billRes.ok) {
+    const remoteBills = await billRes.json();
+    if (Array.isArray(remoteBills)) {
+      for (const rb of remoteBills) {
+        const receiptNo = String(rb.receipt_no || rb.sync_id || "").trim();
+        if (!receiptNo) continue;
+        let itemsArr = [];
+        try {
+          itemsArr = JSON.parse(rb.items_json || "[]");
+        } catch {
+          itemsArr = [];
+        }
+        const total = Number(rb.total || 0);
+        const rawDate = String(rb.bill_date || rb.created_at || new Date().toISOString()).slice(0, 10);
+        const mappedSale = {
+          id: rb.sync_id || `S_${receiptNo}`,
+          sync_id: rb.sync_id || `bill-${receiptNo}`,
+          client_id: clientId,
+          branch_id: String(rb.branch_id || "").trim(),
+          receiptNo,
+          customerId: null,
+          customerName: String(rb.customer_name || "v"),
+          productName: itemsArr.map((it) => `${it.name} x${it.qty || 1}`).join(", ") || "Bill Items",
+          items: itemsArr,
+          qty: itemsArr.reduce((acc, it) => acc + Number(it.qty || 1), 0) || 1,
+          unitPrice: total,
+          subtotal: Number(rb.subtotal ?? total),
+          discount: Number(rb.discount || 0),
+          payment_method: String(rb.payment_method || "Cash"),
+          total,
+          date: rawDate,
+          timeStr: String(rb.time_str || "")
+        };
+
+        const existingIdx = state.sales.findIndex(
+          (ls) => (rb.sync_id && ls.sync_id === rb.sync_id) || ls.receiptNo === receiptNo
+        );
+        if (existingIdx >= 0) {
+          state.sales[existingIdx] = { ...state.sales[existingIdx], ...mappedSale };
+        } else {
+          state.sales.push(mappedSale);
+          pulledBills++;
+        }
+      }
+    }
+  }
+
+  // Tables
+  if (tblRes.ok) {
+    const remoteTables = await tblRes.json();
+    if (Array.isArray(remoteTables)) {
+      for (const rt of remoteTables) {
+        const tName = String(rt.table_name || "").trim();
+        if (!tName) continue;
+        const syncId = rt.sync_id || `tbl-${tName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+        const mappedTbl = {
+          sync_id: syncId,
+          client_id: clientId,
+          branch_id: String(rt.branch_id || "").trim(),
+          table_name: tName,
+          status: String(rt.status || "EMPTY").toUpperCase() === "ACTIVE" ? "ACTIVE" : "EMPTY",
+          active_kot_sync_id: String(rt.active_kot_sync_id || "")
+        };
+        const existingIdx = state.tables.findIndex(
+          (lt) =>
+            lt.sync_id === syncId ||
+            (lt.table_name.toLowerCase() === tName.toLowerCase() &&
+              String(lt.branch_id || "").trim() === mappedTbl.branch_id)
+        );
+        if (existingIdx >= 0) {
+          state.tables[existingIdx] = mappedTbl;
+        } else {
+          state.tables.push(mappedTbl);
+          pulledTables++;
+        }
+      }
+    }
+  }
+
+  // KOTs
+  if (kotRes.ok) {
+    const remoteKots = await kotRes.json();
+    if (Array.isArray(remoteKots)) {
+      for (const rk of remoteKots) {
+        const syncId = String(rk.sync_id || "").trim();
+        if (!syncId) continue;
+        let itemsArr = [];
+        try {
+          itemsArr = JSON.parse(rk.items_json || "[]");
+        } catch {
+          itemsArr = [];
+        }
+        const rawStatus = String(rk.status || "OPEN").toUpperCase();
+        const mappedKot = {
+          sync_id: syncId,
+          client_id: clientId,
+          branch_id: String(rk.branch_id || "").trim(),
+          table_sync_id: String(rk.table_sync_id || ""),
+          table_name: String(rk.table_name || "Takeaway"),
+          status: rawStatus === "SETTLED" || rawStatus === "CLOSED" ? "SETTLED" : "ACTIVE",
+          items: itemsArr,
+          created_at: rk.created_at || new Date().toISOString()
+        };
+        const existingIdx = state.kots.findIndex((lk) => lk.sync_id === syncId);
+        if (existingIdx >= 0) {
+          state.kots[existingIdx] = mappedKot;
+        } else {
+          state.kots.push(mappedKot);
+          pulledKots++;
+        }
+      }
+    }
+  }
+
+  return { pulledProducts, pulledCustomers, pulledBills, pulledTables, pulledKots, pulledBranches };
+}
+
+async function authorizeClientWithSupabase({ clientId, accessKey, role, username, branchId }) {
+  const cleanId = String(clientId || "").trim();
+  const cleanKey = String(accessKey || "").trim();
+  const cleanRole = String(role || "owner").trim().toLowerCase() === "branch" ? "branch" : "owner";
+  const cleanUsername = String(username || "").trim();
+  const cleanBranchId = cleanRole === "branch" ? String(branchId || "").trim() : "";
 
   if (!cleanId || !cleanKey) {
     return { ok: false, message: "Enter both Client ID and Access Key." };
   }
-  if (requestedRole === "branch" && !requestedBranchId) {
+  if (cleanRole === "branch" && !cleanBranchId) {
     return { ok: false, message: "Enter Assigned Branch ID for Branch login." };
   }
 
-  const current = getAppState();
-  const { restBase, apiKey } = getSupabaseConfig(current);
+  const state = readData();
+  const endpoint = (state.company.cloudEndpoint || DEFAULT_SUPABASE_URL).replace(/\/$/, "");
+  const apiKey = state.company.cloudApiKey || DEFAULT_SUPABASE_ANON_KEY;
+  const headers = getSupabaseHeaders(apiKey);
 
   try {
-    const url =
-      `${restBase}/client_workspaces` +
-      `?client_id=eq.${encodeURIComponent(cleanId)}` +
-      `&access_key=eq.${encodeURIComponent(cleanKey)}` +
-      `&is_active=eq.true&select=client_id,client_name`;
+    const queryUrl =
+      `${endpoint}/rest/v1/clients?client_id=eq.${encodeURIComponent(cleanId)}` +
+      `&access_key=eq.${encodeURIComponent(cleanKey)}&select=*`;
 
-    const res = await fetch(url, {
-      method: "GET",
-      headers: getHeaders(apiKey, false)
-    });
-
+    const res = await fetch(queryUrl, { headers });
     if (!res.ok) {
-      return { ok: false, message: `Auth check failed (HTTP ${res.status}).` };
+      const errText = await res.text();
+      return { ok: false, message: `Server error (${res.status}): ${errText}` };
     }
 
     const rows = await res.json();
@@ -395,528 +690,272 @@ async function authorizeAndPullClient(creds = {}) {
       return { ok: false, message: "Invalid Client ID or Access Key." };
     }
 
-    const clientName = rows[0].client_name || cleanId;
-    const assignedBranchId = requestedRole === "branch" ? requestedBranchId : "";
-    const activeBranchId =
-      requestedRole === "branch"
-        ? requestedBranchId
-        : String(current.auth?.activeBranchId || "").trim();
+    const client = rows[0];
+    if (client.is_active === false) {
+      return { ok: false, message: "This client license is inactive. Contact administrator." };
+    }
 
-    saveAppState({
-      ...current,
-      auth: {
-        authorized: true,
-        clientId: cleanId,
-        clientName,
-        accessKey: cleanKey,
-        role: requestedRole,
-        username,
-        assignedBranchId,
-        activeBranchId
-      },
-      company: {
-        ...current.company,
-        name: current.company.name && current.company.name !== "Techbay Store" ? current.company.name : clientName,
-        taxId: cleanId
-      }
-    });
+    state.auth = {
+      authorized: true,
+      clientId: client.client_id,
+      clientName: client.client_name || client.client_id,
+      role: cleanRole,
+      username: cleanUsername,
+      assignedBranchId: cleanBranchId,
+      activeBranchId: cleanBranchId
+    };
+    state.company.taxId = client.client_id;
+    state.company.cloudEndpoint = endpoint;
+    state.company.cloudApiKey = apiKey;
 
-    const syncRes = await syncNowWithSupabase();
+    const pulled = await pullRemoteWorkspaceData(endpoint, headers, client.client_id, state);
+    if (cleanRole === "owner" && !state.auth.activeBranchId && state.branches.length > 0) {
+      state.auth.activeBranchId = String(state.branches[0].branch_id || "").trim();
+    }
+    writeData(state);
+
+    const roleMsg = cleanRole === "branch"
+      ? `Branch: ${cleanBranchId}`
+      : `Owner (${state.branches.length} branches)`;
+
     return {
       ok: true,
-      clientName,
-      role: requestedRole,
-      assignedBranchId,
-      message: `Authorized for ${clientName} (${requestedRole}). ${syncRes.message}`
+      message: `Authorized ${state.auth.clientName} [${roleMsg}] — Pulled ${pulled.pulledProducts} products, ${pulled.pulledCustomers} customers, ${pulled.pulledBills} bills`
     };
   } catch (err) {
-    return { ok: false, message: err.message || "Network error during authorization." };
+    return { ok: false, message: `Connection failed: ${err.message}` };
   }
 }
 
 async function syncNowWithSupabase() {
-  let state = getAppState();
-  const { restBase, apiKey } = getSupabaseConfig(state);
-  const clientId = (state.auth && state.auth.clientId ? state.auth.clientId : state.company.taxId || "").trim();
-
-  if (!clientId) {
-    return { ok: false, message: "Authorize with Client ID before syncing." };
+  const state = readData();
+  if (!state.auth || !state.auth.authorized || !state.auth.clientId) {
+    return { ok: false, message: "Authorize client first before syncing." };
   }
 
-  const remainingQueue = [];
-  let pushedCount = 0;
-
-  for (const item of state.syncQueue) {
-    const mapped = mapQueueItemToSupabase(item, clientId, state);
-    if (!mapped) continue;
-
-    try {
-      const endpoint = `${restBase}/${mapped.table}?on_conflict=${encodeURIComponent(mapped.onConflict)}`;
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: getHeaders(apiKey, true),
-        body: JSON.stringify(mapped.row)
-      });
-      if (res.ok) {
-        pushedCount++;
-      } else {
-        remainingQueue.push(item);
-      }
-    } catch (_) {
-      remainingQueue.push(item);
-    }
-  }
-
-  state = saveAppState({ ...state, syncQueue: remainingQueue });
-
-  const encodedClientId = encodeURIComponent(clientId);
-  let pulledBranches = 0;
-  let pulledBranchUsers = 0;
-  let pulledProducts = 0;
-  let pulledCustomers = 0;
-  let pulledTables = 0;
-  let pulledKots = 0;
-  let pulledBills = 0;
+  const endpoint = (state.company.cloudEndpoint || DEFAULT_SUPABASE_URL).replace(/\/$/, "");
+  const apiKey = state.company.cloudApiKey || DEFAULT_SUPABASE_ANON_KEY;
+  const clientId = state.auth.clientId;
+  const defaultBranchId =
+    state.auth.role === "branch"
+      ? String(state.auth.assignedBranchId || "").trim()
+      : String(state.auth.activeBranchId || "").trim();
+  const headers = getSupabaseHeaders(apiKey);
 
   try {
-    // 1. Pull branches for client_id (optional table if present in Supabase)
-    try {
-      const brRes = await fetch(`${restBase}/branches?client_id=eq.${encodedClientId}&select=*`, {
-        method: "GET",
-        headers: getHeaders(apiKey, false)
-      });
-      if (brRes.ok) {
-        const remoteBranches = await brRes.json();
-        if (Array.isArray(remoteBranches)) {
-          const mergedBranches = remoteBranches.map((rb, idx) => ({
-            id: rb.id || rb.branch_id || `BR_${idx + 1}`,
-            sync_id: rb.sync_id || rb.branch_id || rb.id || `br-${idx + 1}`,
-            client_id: rb.client_id || clientId,
-            branch_id: String(rb.branch_id || rb.id || `BR_${idx + 1}`).trim(),
-            branch_name: String(rb.branch_name || rb.name || rb.branch_id || `Branch ${idx + 1}`).trim(),
-            is_active: rb.is_active !== false
-          }));
-          state = saveAppState({ ...state, branches: mergedBranches });
-          pulledBranches = mergedBranches.length;
+    let pushedCount = 0;
+    const queue = Array.isArray(state.syncQueue) ? state.syncQueue : [];
 
-          const role = String(state.auth?.role || "owner").toLowerCase();
-          if (role !== "branch") {
-            const currentActive = String(state.auth?.activeBranchId || "").trim();
-            const stillValid = mergedBranches.some((b) => b.branch_id === currentActive);
-            if (!stillValid && mergedBranches.length > 0) {
-              state = saveAppState({
-                ...state,
-                auth: {
-                  ...state.auth,
-                  activeBranchId: mergedBranches[0].branch_id
-                }
-              });
-            }
-          }
-        }
+    for (const item of queue) {
+      const entity = String(item.entity || "").toLowerCase();
+      if (!SYNCED_ENTITIES.has(entity)) {
+        continue;
       }
-    } catch (_) {}
 
-    // 2. Pull branch_users for client_id (optional table if present in Supabase)
-    try {
-      const buRes = await fetch(`${restBase}/branch_users?client_id=eq.${encodedClientId}&select=*`, {
-        method: "GET",
-        headers: getHeaders(apiKey, false)
-      });
-      if (buRes.ok) {
-        const remoteUsers = await buRes.json();
-        if (Array.isArray(remoteUsers)) {
-          pulledBranchUsers = remoteUsers.length;
-          state = saveAppState({ ...state, branchUsers: remoteUsers });
-        }
-      }
-    } catch (_) {}
+      const mapped = toSupabaseRow(entity, item.payload || {}, clientId, defaultBranchId);
+      if (!mapped) continue;
 
-    // 3. Pull products
-    const prodRes = await fetch(`${restBase}/products?client_id=eq.${encodedClientId}&select=*`, {
-      method: "GET",
-      headers: getHeaders(apiKey, false)
-    });
-    if (prodRes.ok) {
-      const remoteProducts = await prodRes.json();
-      if (Array.isArray(remoteProducts)) {
-        const localProducts = [...state.products];
-        for (const rp of remoteProducts) {
-          const syncId = (rp.sync_id || rp.id || "").trim();
-          const name = (rp.name || "").trim();
-          if (!name) continue;
-          const idx = localProducts.findIndex(
-            (lp) => (syncId && lp.sync_id === syncId) || lp.name.toLowerCase() === name.toLowerCase()
-          );
-          const remoteImg = normalizeImageBase64(rp.image_base64 ?? rp.imageBase64 ?? "");
-          const localImg = idx >= 0 ? normalizeImageBase64(localProducts[idx].image_base64) : "";
-          const mergedProd = {
-            id: idx >= 0 ? localProducts[idx].id : rp.id || syncId || `P_${Date.now()}_${pulledProducts}`,
-            sync_id: syncId || (idx >= 0 ? localProducts[idx].sync_id : ""),
-            client_id: rp.client_id || clientId,
-            branch_id: String(rp.branch_id ?? (idx >= 0 ? localProducts[idx].branch_id : "") ?? "").trim(),
-            sku: idx >= 0 ? localProducts[idx].sku : rp.description || "SKU",
-            name,
-            category: rp.category || (idx >= 0 ? localProducts[idx].category : "General"),
-            purchasePrice: Number(rp.cost ?? 0),
-            salePrice: Number(rp.price ?? 0),
-            stock: Number(rp.stock ?? 0),
-            image_base64: remoteImg || localImg || ""
-          };
-          if (idx >= 0) localProducts[idx] = mergedProd;
-          else localProducts.push(mergedProd);
-          pulledProducts++;
-        }
-        state = saveAppState({ ...state, products: localProducts });
-      }
+      await upsertSupabaseWithFallback(endpoint, headers, mapped.table, mapped.row);
+      pushedCount++;
     }
 
-    // 4. Pull customers
-    const custRes = await fetch(`${restBase}/customers?client_id=eq.${encodedClientId}&select=*`, {
-      method: "GET",
-      headers: getHeaders(apiKey, false)
-    });
-    if (custRes.ok) {
-      const remoteCustomers = await custRes.json();
-      if (Array.isArray(remoteCustomers)) {
-        const localCustomers = [...state.customers];
-        for (const rc of remoteCustomers) {
-          const syncId = String(rc.sync_id || rc.id || "").trim();
-          const name = String(rc.name || "").trim();
-          if (!name && !syncId) continue;
-          const idx = localCustomers.findIndex(
-            (lc) =>
-              (syncId && lc.sync_id === syncId) ||
-              (syncId && lc.id === syncId) ||
-              (name && String(lc.name || "").trim().toLowerCase() === name.toLowerCase())
-          );
-          const mergedCust = {
-            id: idx >= 0 ? localCustomers[idx].id : rc.id || syncId || `C_${Date.now()}_${pulledCustomers}`,
-            sync_id: syncId || (idx >= 0 ? localCustomers[idx].sync_id : ""),
-            client_id: rc.client_id || clientId,
-            name: name || (idx >= 0 ? localCustomers[idx].name : "Customer"),
-            phone: String(rc.phone ?? (idx >= 0 ? localCustomers[idx].phone : "") ?? "").trim(),
-            address: String(rc.address ?? (idx >= 0 ? localCustomers[idx].address : "") ?? "").trim(),
-            notes: String(rc.notes ?? (idx >= 0 ? localCustomers[idx].notes : "") ?? "").trim(),
-            created_at: rc.created_at || (idx >= 0 ? localCustomers[idx].created_at : new Date().toISOString())
-          };
-          if (idx >= 0) localCustomers[idx] = mergedCust;
-          else localCustomers.push(mergedCust);
-          pulledCustomers++;
-        }
-        state = saveAppState({ ...state, customers: localCustomers });
-      }
-    }
+    state.syncQueue = [];
 
-    // 5. Pull tables
-    const tblRes = await fetch(`${restBase}/tables?client_id=eq.${encodedClientId}&select=*`, {
-      method: "GET",
-      headers: getHeaders(apiKey, false)
-    });
-    if (tblRes.ok) {
-      const remoteTables = await tblRes.json();
-      if (Array.isArray(remoteTables) && remoteTables.length > 0) {
-        const localTables = [...state.tables];
-        for (const rt of remoteTables) {
-          const syncId = (rt.sync_id || rt.id || "").trim();
-          if (!syncId) continue;
-          const idx = localTables.findIndex((lt) => lt.sync_id === syncId);
-          const mergedTbl = {
-            sync_id: syncId,
-            client_id: rt.client_id || clientId,
-            branch_id: String(rt.branch_id ?? (idx >= 0 ? localTables[idx].branch_id : "") ?? "").trim(),
-            table_name: (rt.table_name || "Table").trim() || "Table",
-            status: (rt.status || "EMPTY").trim().toUpperCase(),
-            active_kot_sync_id: (rt.active_kot_sync_id || "").trim()
-          };
-          if (idx >= 0) localTables[idx] = mergedTbl;
-          else localTables.push(mergedTbl);
-          pulledTables++;
-        }
-        state = saveAppState({ ...state, tables: localTables });
-      }
-    }
+    const pulled = await pullRemoteWorkspaceData(endpoint, headers, clientId, state);
+    writeData(state);
 
-    // 6. Pull KOTs
-    const kotRes = await fetch(`${restBase}/kots?client_id=eq.${encodedClientId}&select=*`, {
-      method: "GET",
-      headers: getHeaders(apiKey, false)
-    });
-    if (kotRes.ok) {
-      const remoteKots = await kotRes.json();
-      if (Array.isArray(remoteKots)) {
-        const localKots = [...state.kots];
-        for (const rk of remoteKots) {
-          const syncId = (rk.sync_id || rk.id || "").trim();
-          if (!syncId) continue;
-          const items = parseJsonArray(rk.items_json ?? rk.items);
-          const idx = localKots.findIndex((lk) => lk.sync_id === syncId);
-          const mergedKot = {
-            sync_id: syncId,
-            client_id: rk.client_id || clientId,
-            branch_id: String(rk.branch_id ?? (idx >= 0 ? localKots[idx].branch_id : "") ?? "").trim(),
-            table_sync_id: (rk.table_sync_id || "").trim(),
-            table_name: (rk.table_name || "Takeaway").trim() || "Takeaway",
-            status: (rk.status || "OPEN").trim().toUpperCase() === "SETTLED" ? "SETTLED" : "ACTIVE",
-            items,
-            created_at: rk.created_at || new Date().toISOString()
-          };
-          if (idx >= 0) localKots[idx] = mergedKot;
-          else localKots.unshift(mergedKot);
-          pulledKots++;
-        }
-        state = saveAppState({ ...state, kots: localKots });
-      }
-    }
-
-    // 7. Pull bills
-    const billRes = await fetch(`${restBase}/bills?client_id=eq.${encodedClientId}&select=*`, {
-      method: "GET",
-      headers: getHeaders(apiKey, false)
-    });
-    if (billRes.ok) {
-      const remoteBills = await billRes.json();
-      if (Array.isArray(remoteBills)) {
-        const localSales = [...state.sales];
-        for (const rb of remoteBills) {
-          const syncId = (rb.sync_id || rb.id || "").trim();
-          if (!syncId) continue;
-          const idx = localSales.findIndex((ls) => ls.sync_id === syncId || ls.id === syncId);
-          const totalVal = Number(rb.final_total ?? rb.total_amount ?? 0);
-          const rawItems = parseJsonArray(rb.items_json ?? rb.items);
-          const normalizedItems = rawItems.map((it) => ({
-            productId: it.productId ?? it.product_id ?? null,
-            name: it.name ?? it.product_name ?? it.productName ?? "Item",
-            price: Number(it.price ?? it.rate ?? it.unitPrice ?? 0),
-            qty: Number(it.qty ?? it.quantity ?? 1)
-          }));
-
-          const totalQty =
-            normalizedItems.length > 0
-              ? normalizedItems.reduce((sum, it) => sum + Number(it.qty || 0), 0)
-              : idx >= 0
-              ? localSales[idx].qty
-              : 1;
-
-          const productSummary =
-            normalizedItems.length > 0
-              ? normalizedItems.map((it) => `${it.name} x${it.qty}`).join(", ")
-              : idx >= 0
-              ? localSales[idx].productName
-              : "Synced Bill";
-
-          const mergedSale = {
-            id: idx >= 0 ? localSales[idx].id : rb.id || syncId,
-            sync_id: syncId,
-            client_id: rb.client_id || clientId,
-            branch_id: String(rb.branch_id ?? (idx >= 0 ? localSales[idx].branch_id : "") ?? "").trim(),
-            receiptNo:
-              rb.receipt_no ||
-              rb.receiptNo ||
-              (idx >= 0 ? localSales[idx].receiptNo : `RCPT-${syncId.slice(0, 8)}`),
-            customerId: null,
-            customerName: rb.customer_name || "Walk-in Customer",
-            productName: productSummary,
-            items: normalizedItems.length > 0 ? normalizedItems : idx >= 0 ? localSales[idx].items : null,
-            qty: totalQty,
-            unitPrice: idx >= 0 ? localSales[idx].unitPrice : totalVal,
-            subtotal: Number(rb.subtotal ?? totalVal),
-            discount: Number(rb.discount ?? 0),
-            total: totalVal,
-            payment_method: rb.payment_method || (idx >= 0 ? localSales[idx].payment_method : "Cash"),
-            date: String(rb.created_at || new Date().toISOString()).slice(0, 10),
-            billText: rb.bill_text || (idx >= 0 ? localSales[idx].billText : "")
-          };
-
-          if (idx >= 0) localSales[idx] = mergedSale;
-          else localSales.push(mergedSale);
-          pulledBills++;
-        }
-        state = saveAppState({ ...state, sales: localSales });
-      }
-    }
-  } catch (err) {
     return {
-      ok: false,
-      message: `Pushed ${pushedCount}, pull error: ${err.message || "network error"}`
+      ok: true,
+      message: `Synced (${pushedCount} pushed | +${pulled.pulledProducts} products, +${pulled.pulledCustomers} customers, +${pulled.pulledBills} bills)`
     };
+  } catch (err) {
+    return { ok: false, message: `Sync error: ${err.message}` };
   }
-
-  return {
-    ok: true,
-    message: `Synced (pushed ${pushedCount}; pulled ${pulledBranches} branches, ${pulledBranchUsers} users, ${pulledProducts} products, ${pulledCustomers} customers, ${pulledTables} tables, ${pulledKots} KOTs, ${pulledBills} bills; pending ${state.syncQueue.length})`
-  };
 }
 
-function appendFourBlankLines(text) {
-  const trimmed = String(text || "").replace(/(?:\r?\n[ \t]*)+$/g, "");
-  return `${trimmed}\n\n\n\n`;
-}
-
-function buildEscPosBuffer(receiptData, state) {
+// --- THERMAL PRINTING (DIRECT ESC/POS + WINDOWS DRIVER) ---
+function buildEscposBuffer(receiptPayload, printerCfg) {
   const ESC = 0x1b;
   const GS = 0x1d;
   const chunks = [];
-  const pushBytes = (...bytes) => chunks.push(Buffer.from(bytes));
-  const pushText = (txt) => chunks.push(Buffer.from(String(txt || "") + "\n", "ascii"));
 
-  const company = state.company || {};
-  const printerCfg = state.printer || {};
-  const is58 = printerCfg.paperWidth === "58mm";
-  const width = is58 ? 32 : 48;
-  const eqLine = "=".repeat(width);
+  chunks.push(Buffer.from([ESC, 0x40]));
+  chunks.push(Buffer.from([ESC, 0x74, 0x00]));
+  chunks.push(Buffer.from([ESC, 0x4d, 0x00]));
+  chunks.push(Buffer.from([ESC, 0x21, 0x00]));
+  chunks.push(Buffer.from(`${receiptPayload.plainTextBody || ""}\n`, "ascii"));
 
-  pushBytes(ESC, 0x40);
-  pushBytes(ESC, 0x61, 0x01);
-  pushBytes(ESC, 0x45, 0x01);
-  pushBytes(GS, 0x21, 0x11);
-  pushText((company.name || "TECHBAY STORE").toUpperCase());
+  chunks.push(Buffer.from([ESC, 0x45, 0x01]));
+  chunks.push(Buffer.from([GS, 0x21, 0x11]));
+  chunks.push(Buffer.from(`${receiptPayload.totalBanner || ""}\n`, "ascii"));
 
-  pushBytes(GS, 0x21, 0x00);
-  if (company.tagline) pushText(company.tagline.toUpperCase());
-  pushBytes(ESC, 0x45, 0x00);
-  if (company.address) pushText(company.address.toUpperCase());
-  if (company.phone) pushText(`MOB.${company.phone}`);
-  if (company.gstin) pushText(`GSTIN:${company.gstin.toUpperCase()}`);
+  chunks.push(Buffer.from([GS, 0x21, 0x00]));
+  chunks.push(Buffer.from([ESC, 0x45, 0x00]));
+  chunks.push(Buffer.from("================================================\n", "ascii"));
 
-  pushBytes(ESC, 0x61, 0x00);
-  pushText(String(receiptData.plainTextBody || receiptData.billText || "").replace(/(?:\r?\n[ \t]*)+$/g, ""));
+  chunks.push(Buffer.from([ESC, 0x45, 0x01]));
+  chunks.push(Buffer.from([GS, 0x21, 0x01]));
+  chunks.push(Buffer.from(`${receiptPayload.paymentBanner || ""}\n`, "ascii"));
 
-  pushBytes(ESC, 0x45, 0x01);
-  pushBytes(GS, 0x21, 0x01);
-  pushText(String(receiptData.totalBanner || "").replace(/(?:\r?\n[ \t]*)+$/g, ""));
-  pushBytes(GS, 0x21, 0x00);
-  pushBytes(ESC, 0x45, 0x00);
-
-  pushText(eqLine);
-  pushText(String(receiptData.paymentBanner || "").replace(/(?:\r?\n[ \t]*)+$/g, ""));
-  pushText(eqLine);
-
-  pushBytes(ESC, 0x61, 0x01);
-  pushBytes(ESC, 0x45, 0x01);
-  pushText("THANK YOU VISIT AGAIN");
-  pushBytes(ESC, 0x45, 0x00);
-  chunks.push(Buffer.from("\n\n\n\n", "ascii"));
+  chunks.push(Buffer.from([GS, 0x21, 0x00]));
+  chunks.push(Buffer.from([ESC, 0x45, 0x00]));
+  chunks.push(Buffer.from("================================================\n", "ascii"));
+  chunks.push(Buffer.from("             THANK YOU VISIT AGAIN\n\n\n\n\n", "ascii"));
 
   if (printerCfg.cutPaper !== false) {
-    pushBytes(GS, 0x56, 0x42, 0x00);
+    chunks.push(Buffer.from([GS, 0x56, 0x42, 0x00]));
   }
 
   return Buffer.concat(chunks);
 }
 
 function sendRawToNetwork(ip, port, buffer) {
-  return new Promise((resolve) => {
-    const socket = new net.Socket();
-    let settled = false;
-    const done = (res) => {
-      if (settled) return;
-      settled = true;
-      try { socket.destroy(); } catch (_) {}
-      resolve(res);
-    };
-
-    socket.setTimeout(5000);
-    socket.connect(Number(port || 9100), ip, () => {
-      socket.write(buffer, () => {
-        socket.end();
-        done({ ok: true, message: `Printed via ESC/POS LAN (${ip}:${port || 9100})` });
+  return new Promise((resolve, reject) => {
+    const client = new net.Socket();
+    client.setTimeout(5000);
+    client.connect(Number(port || 9100), ip, () => {
+      client.write(buffer, () => {
+        client.end();
+        resolve();
       });
     });
-    socket.on("timeout", () => done({ ok: false, message: `ESC/POS network timeout (${ip}:${port})` }));
-    socket.on("error", (err) => done({ ok: false, message: `ESC/POS LAN error: ${err.message}` }));
+    client.on("error", (err) => reject(err));
+    client.on("timeout", () => {
+      client.destroy();
+      reject(new Error("Network printer connection timed out"));
+    });
   });
 }
 
 function sendRawToWindowsShare(sharePath, buffer) {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const tmpFile = path.join(os.tmpdir(), `techbay_escpos_${Date.now()}.bin`);
-    try {
-      fs.writeFileSync(tmpFile, buffer);
-    } catch (err) {
-      return resolve({ ok: false, message: `Temp print file error: ${err.message}` });
-    }
-
-    execFile("cmd.exe", ["/c", "copy", "/b", tmpFile, sharePath], (err, _stdout, stderr) => {
-      try { fs.unlinkSync(tmpFile); } catch (_) {}
+    fs.writeFileSync(tmpFile, buffer);
+    execFile("cmd.exe", ["/c", "copy", "/b", tmpFile, sharePath], (err, stdout, stderr) => {
+      try {
+        fs.unlinkSync(tmpFile);
+      } catch {}
       if (err) {
-        return resolve({
-          ok: false,
-          message: `ESC/POS share print failed (${sharePath}): ${stderr || err.message}`
-        });
+        reject(new Error(stderr || stdout || err.message));
+      } else {
+        resolve();
       }
-      resolve({ ok: true, message: `Printed via ESC/POS (${sharePath})` });
     });
   });
 }
 
-async function printViaElectronDriver(fullBillText, printerCfg) {
-  const is58 = printerCfg.paperWidth === "58mm";
-  const widthMm = is58 ? "58mm" : "80mm";
-  const boxWidthPx = is58 ? "195px" : "275px";
-  const fontSizePx = is58 ? "10px" : "12px";
-  const textWithFooterLines = appendFourBlankLines(fullBillText);
-  const escaped = textWithFooterLines
-    .replace(/&/g, "&")
-    .replace(/</g, "<")
-    .replace(/>/g, ">");
-
-  const printWin = new BrowserWindow({
-    show: false,
-    webPreferences: {
-      contextIsolation: true,
-      nodeIntegration: false
+async function printViaEscpos(receiptPayload, printerCfg) {
+  const escBuf = buildEscposBuffer(receiptPayload, printerCfg);
+  if (printerCfg.escposTargetType === "network") {
+    if (!printerCfg.escposIp) {
+      throw new Error("Network printer IP is not configured.");
     }
-  });
+    await sendRawToNetwork(printerCfg.escposIp, printerCfg.escposPort || 9100, escBuf);
+    return `Printed via ESC/POS TCP (${printerCfg.escposIp}:${printerCfg.escposPort || 9100})`;
+  } else {
+    const targetShare = printerCfg.escposSharePath || "\\\\localhost\\POS80";
+    await sendRawToWindowsShare(targetShare, escBuf);
+    return `Printed via ESC/POS Share (${targetShare})`;
+  }
+}
 
-  const html = `<!DOCTYPE html>
+function printViaWindowsDriver(receiptPayload, printerCfg) {
+  return new Promise((resolve, reject) => {
+    const is58 = printerCfg.paperWidth === "58mm";
+    const pageWidthCss = is58 ? "58mm" : "80mm";
+    const bodyWidthCss = is58 ? "54mm" : "76mm";
+    const fontSizePx = is58 ? "10px" : "11.5px";
+    const bannerSizePx = is58 ? "14px" : "17px";
+
+    const printWin = new BrowserWindow({
+      show: false,
+      webPreferences: {
+        sandbox: true
+      }
+    });
+
+    const html = `<!DOCTYPE html>
 <html>
 <head>
 <meta charset="UTF-8" />
 <style>
-  @page { margin: 2mm; }
-  body {
+  @page { size: ${pageWidthCss} auto; margin: 0; }
+  * { box-sizing: border-box; }
+  html, body {
     margin: 0;
-    padding: 2px;
-    width: ${boxWidthPx};
+    padding: 0;
+    width: ${bodyWidthCss};
+    background: #fff;
+    color: #000;
     font-family: "Consolas", "Courier New", monospace;
     font-size: ${fontSizePx};
     line-height: 1.25;
-    color: #000;
-    white-space: pre-wrap;
-    word-break: break-word;
+  }
+  .wrap { padding: 3mm 2mm 6mm 2mm; }
+  pre {
+    margin: 0;
+    white-space: pre;
+    font-family: "Consolas", "Courier New", monospace;
+    font-size: ${fontSizePx};
+  }
+  .banner {
+    font-weight: 700;
+    font-size: ${bannerSizePx};
+    letter-spacing: 0.2px;
+    margin: 2px 0;
+  }
+  .thanks {
+    text-align: center;
+    margin-top: 6px;
+    font-weight: 600;
   }
 </style>
 </head>
-<body>${escaped}</body>
+<body>
+  <div class="wrap">
+    <pre>${escapeXml(receiptPayload.plainTextBody || "")}</pre>
+    <pre class="banner">${escapeXml(receiptPayload.totalBanner || "")}</pre>
+    <pre>================================================</pre>
+    <pre class="banner">${escapeXml(receiptPayload.paymentBanner || "")}</pre>
+    <pre>================================================</pre>
+    <div class="thanks">THANK YOU VISIT AGAIN</div>
+    <pre>
+
+
+</pre>
+  </div>
+</body>
 </html>`;
 
-  await printWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
-
-  return new Promise((resolve) => {
-    const opts = {
-      silent: Boolean(printerCfg.silentDriver),
-      printBackground: true
-    };
-    if (printerCfg.driverDeviceName) {
-      opts.deviceName = printerCfg.driverDeviceName;
-    }
-    printWin.webContents.print(opts, (success, failureReason) => {
-      try { printWin.close(); } catch (_) {}
-      if (!success) {
-        return resolve({ ok: false, message: `Driver print failed: ${failureReason || "cancelled"}` });
+    printWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+    printWin.webContents.once("did-finish-load", () => {
+      const options = {
+        silent: Boolean(printerCfg.silentDriver),
+        printBackground: false,
+        margins: { marginType: "none" }
+      };
+      if (printerCfg.driverDeviceName) {
+        options.deviceName = printerCfg.driverDeviceName;
       }
-      resolve({ ok: true, message: `Printed via Windows Driver (${widthMm})` });
+
+      printWin.webContents.print(options, (success, failureReason) => {
+        printWin.close();
+        if (!success) {
+          reject(new Error(failureReason || "Windows driver print canceled or failed"));
+        } else {
+          resolve(`Printed via Windows Driver${printerCfg.driverDeviceName ? ` (${printerCfg.driverDeviceName})` : ""}`);
+        }
+      });
     });
   });
 }
+
+let mainWindow = null;
 
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 820,
-    minWidth: 960,
-    minHeight: 640,
     title: "Techbay POS",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -924,97 +963,75 @@ function createWindow() {
       nodeIntegration: false
     }
   });
-
-  mainWindow.loadFile(path.join(__dirname, "renderer", "index.html"));
+  mainWindow.loadFile("index.html");
 }
 
-ipcMain.handle("pos:get-all", () => getAppState());
+app.whenReady().then(() => {
+  ipcMain.handle("pos:getAll", () => readData());
+  ipcMain.handle("pos:saveAll", (_, newData) => writeData(newData));
 
-ipcMain.handle("pos:save-all", (_event, nextState) => {
-  return saveAppState(nextState);
-});
+  ipcMain.handle("pos:authorizeClient", async (_, creds) => {
+    return authorizeClientWithSupabase(creds || {});
+  });
 
-ipcMain.handle("pos:unlock-app", (_event, code) => {
-  const inputCode = String(code || "").trim();
-  if (inputCode !== APP_LOCK_CODE) {
-    return { ok: false, message: "Invalid unlock code." };
-  }
-
-  const current = getAppState();
-  const now = new Date();
-  const todayMmDd = `${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-  const annualKey = `${now.getFullYear()}-${todayMmDd}`;
-  const unlockedAnnualKeys = Array.from(
-    new Set([...(current.appLock?.unlockedAnnualKeys || []), annualKey])
-  );
-
-  const nextState = {
-    ...current,
-    appLock: {
-      ...current.appLock,
-      locked: false,
-      reason: "",
-      billsGeneratedCount: 0,
-      unlockedAnnualKeys
-    }
-  };
-
-  store.set("posState", nextState);
-  return { ok: true, message: "App unlocked.", state: nextState };
-});
-
-ipcMain.handle("pos:authorize-client", async (_event, creds) => {
-  return await authorizeAndPullClient(creds || {});
-});
-
-ipcMain.handle("pos:logout-client", () => {
-  const current = getAppState();
-  saveAppState({
-    ...current,
-    auth: {
+  ipcMain.handle("pos:logoutClient", () => {
+    const state = readData();
+    state.auth = {
       authorized: false,
       clientId: "",
       clientName: "",
-      accessKey: "",
       role: "owner",
       username: "",
       assignedBranchId: "",
       activeBranchId: ""
+    };
+    return writeData(state);
+  });
+
+  ipcMain.handle("pos:unlockApp", (_, enteredCode) => {
+    const cleanCode = String(enteredCode || "").trim();
+    if (cleanCode !== UNLOCK_CODE) {
+      return { ok: false, message: "Invalid unlock code." };
+    }
+    const state = readData();
+    state.appLock = {
+      locked: false,
+      reason: "",
+      billsGeneratedCount: 0,
+      billDates: [],
+      lastUnlockedAt: new Date().toISOString()
+    };
+    writeData(state);
+    return { ok: true, message: "Application unlocked." };
+  });
+
+  ipcMain.handle("pos:syncNow", async () => {
+    return syncNowWithSupabase();
+  });
+
+  ipcMain.handle("pos:getPrinters", async () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return [];
+    return await mainWindow.webContents.getPrintersAsync();
+  });
+
+  ipcMain.handle("pos:printReceipt", async (_, receiptPayload) => {
+    const state = readData();
+    const printerCfg = state.printer || DEFAULT_STATE.printer;
+    const mode = receiptPayload.forceMode || printerCfg.mode || "escpos";
+
+    try {
+      if (mode === "driver") {
+        const msg = await printViaWindowsDriver(receiptPayload, printerCfg);
+        return { ok: true, message: msg };
+      } else {
+        const msg = await printViaEscpos(receiptPayload, printerCfg);
+        return { ok: true, message: msg };
+      }
+    } catch (err) {
+      return { ok: false, message: `Print failed: ${err.message}` };
     }
   });
-  return true;
-});
 
-ipcMain.handle("pos:sync-now", async () => {
-  return await syncNowWithSupabase();
-});
-
-ipcMain.handle("pos:get-printers", async () => {
-  if (!mainWindow) return [];
-  try {
-    return await mainWindow.webContents.getPrintersAsync();
-  } catch (_) {
-    return [];
-  }
-});
-
-ipcMain.handle("pos:print-receipt", async (_event, payload = {}) => {
-  const state = getAppState();
-  const printerCfg = state.printer || {};
-  const mode = payload.forceMode || printerCfg.mode || "escpos";
-
-  if (mode === "escpos") {
-    const rawBuf = buildEscPosBuffer(payload, state);
-    if (printerCfg.escposTargetType === "network") {
-      return await sendRawToNetwork((printerCfg.escposIp || "").trim(), printerCfg.escposPort || 9100, rawBuf);
-    }
-    return await sendRawToWindowsShare((printerCfg.escposSharePath || "\\\\localhost\\POS80").trim(), rawBuf);
-  }
-
-  return await printViaElectronDriver(payload.billText || "", printerCfg);
-});
-
-app.whenReady().then(() => {
   createWindow();
 });
 
