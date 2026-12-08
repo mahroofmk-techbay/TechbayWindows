@@ -8,7 +8,7 @@
     * { box-sizing: border-box; font-family: Segoe UI, Arial, sans-serif; }
     body { margin: 0; background: #f4f6f9; color: #1e293b; }
 
-    /* Client Authorization Gate */
+    /* Client & Branch Authorization Gate */
     #authGate {
       min-height: 100vh;
       display: flex;
@@ -19,7 +19,7 @@
     }
     .auth-card {
       width: 100%;
-      max-width: 420px;
+      max-width: 440px;
       background: #ffffff;
       border-radius: 12px;
       padding: 28px;
@@ -28,7 +28,7 @@
     .auth-card h2 { margin: 0 0 6px; font-size: 22px; color: #0f172a; }
     .auth-card p { margin: 0 0 18px; font-size: 13px; color: #64748b; }
     .auth-card label { display: block; margin-top: 12px; font-size: 13px; font-weight: 600; color: #334155; }
-    .auth-card input {
+    .auth-card input, .auth-card select {
       width: 100%;
       margin-top: 6px;
       padding: 10px 12px;
@@ -101,6 +101,14 @@
       margin: 4px 2px 8px;
       word-break: break-word;
     }
+    .role-badge {
+      font-size: 11px;
+      color: #fde68a;
+      background: #1e293b;
+      padding: 5px 10px;
+      border-radius: 6px;
+      margin: 0 2px 8px;
+    }
     .nav-btn {
       background: transparent; color: #cbd5e1; border: none; text-align: left;
       padding: 10px 12px; border-radius: 6px; cursor: pointer; font-size: 14px;
@@ -110,7 +118,21 @@
     .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
     .topbar {
       background: #fff; border-bottom: 1px solid #e2e8f0; padding: 12px 20px;
-      display: flex; justify-content: space-between; align-items: center; gap: 12px;
+      display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+    }
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .branch-pill {
+      background: #1e3a8a;
+      color: #ffffff;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 6px;
     }
     .content { padding: 18px 20px; flex: 1; }
     .panel { display: none; }
@@ -307,17 +329,31 @@
     </div>
   </div>
 
-  <!-- Client Authorization Gate -->
+  <!-- Client & Branch Authorization Gate -->
   <div id="authGate">
     <div class="auth-card">
       <h2>Techbay POS Login</h2>
-      <p>Enter your Client ID and Access Key to load your workspace.</p>
+      <p>Enter your Client ID, Access Key, and login role or branch ID.</p>
 
       <label for="authClientId">Client ID</label>
-      <input id="authClientId" type="text" placeholder="e.g. CLIENT_001" autocomplete="username" />
+      <input id="authClientId" type="text" placeholder="e.g. CLIENT_001 or premium@techbay" autocomplete="username" />
 
-      <label for="authAccessKey">Access Key</label>
-      <input id="authAccessKey" type="password" placeholder="Enter client access key" autocomplete="current-password" />
+      <label for="authAccessKey">Access Key / Password</label>
+      <input id="authAccessKey" type="password" placeholder="Enter client access key or password" autocomplete="current-password" />
+
+      <label for="authLoginRole">Login Role</label>
+      <select id="authLoginRole">
+        <option value="owner">Owner (All Branches + Branch Switcher)</option>
+        <option value="branch">Branch User (Locked to Assigned Branch)</option>
+      </select>
+
+      <div id="authBranchFields" style="display:none;">
+        <label for="authUsername">Branch Username</label>
+        <input id="authUsername" type="text" placeholder="e.g. br01_cashier" autocomplete="off" />
+
+        <label for="authBranchId">Assigned Branch ID</label>
+        <input id="authBranchId" type="text" placeholder="e.g. BR_01" autocomplete="off" />
+      </div>
 
       <button id="btnAuthorizeClient" type="button">Authorize & Open POS</button>
       <div id="authGateStatus"></div>
@@ -328,6 +364,7 @@
     <aside class="sidebar">
       <div class="brand">Techbay POS</div>
       <div class="client-badge" id="activeClientLabel">Client: -</div>
+      <div class="role-badge" id="activeRoleBadge">Role: Owner</div>
       <button class="nav-btn active" data-tab="tab-tables">Tables & Billing</button>
       <button class="nav-btn" data-tab="tab-dashboard">Dashboard (Statistics)</button>
       <button class="nav-btn" data-tab="tab-products">Products</button>
@@ -351,7 +388,14 @@
     <div class="main">
       <header class="topbar">
         <strong id="headerTitle">Tables & Billing</strong>
-        <span id="topNotice" class="muted"></span>
+        <div class="topbar-right">
+          <div id="ownerBranchSwitcherWrap" style="display:none;" class="row">
+            <label for="topBranchSelect" class="muted">Active Branch:</label>
+            <select id="topBranchSelect"></select>
+          </div>
+          <span id="fixedBranchBadge" class="branch-pill" style="display:none;">Branch</span>
+          <span id="topNotice" class="muted"></span>
+        </div>
       </header>
 
       <main class="content">
@@ -743,6 +787,15 @@
           <div class="card">
             <h3>Business Summary Report</h3>
             <div id="reportSummary"></div>
+            <div id="branchReportSection" style="display:none;margin-top:16px;">
+              <h4 style="margin:0 0 8px;">Branch-Wise Sales Breakdown</h4>
+              <table>
+                <thead>
+                  <tr><th>Branch</th><th>Bills</th><th>Cash</th><th>UPI</th><th>Credit Due</th><th>Total Sales</th></tr>
+                </thead>
+                <tbody id="tblBranchReport"></tbody>
+              </table>
+            </div>
           </div>
         </section>
 
@@ -887,6 +940,19 @@
     </div>
   </div>
 
+  <script>
+    // Toggle branch login fields when "Branch User" is selected in the login card
+    (function initBranchLoginToggle() {
+      const roleSelect = document.getElementById("authLoginRole");
+      const branchFields = document.getElementById("authBranchFields");
+      if (!roleSelect || !branchFields) return;
+      const update = () => {
+        branchFields.style.display = roleSelect.value === "branch" ? "block" : "none";
+      };
+      roleSelect.addEventListener("change", update);
+      update();
+    })();
+  </script>
   <script src="app.js"></script>
 </body>
 </html>
