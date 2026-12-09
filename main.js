@@ -164,16 +164,6 @@ function escapeXml(str) {
     .replace(/"/g, """);
 }
 
-function formatDateForReceipt(rawDate) {
-  const s = String(rawDate || "").trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
-    const [y, m, d] = s.split("-");
-    return `${d}-${m}-${y}`;
-  }
-  return s || new Date().toISOString().slice(0, 10);
-}
-
-// --- SUPABASE SCHEMA MAPPERS ---
 function toSupabaseRow(entity, payload, clientId, defaultBranchId = "") {
   const cleanEntity = String(entity || "").toLowerCase();
   const branchId = String(payload.branch_id || payload.branchId || defaultBranchId || "").trim();
@@ -196,7 +186,8 @@ function toSupabaseRow(entity, payload, clientId, defaultBranchId = "") {
   if (cleanEntity === "branch_user") {
     const bid = String(payload.branch_id || branchId || "").trim();
     const uname = String(payload.username || "").trim();
-    const syncId = payload.sync_id || `bu-${bid.toLowerCase()}-${uname.toLowerCase()}`.replace(/[^a-z0-9-]+/g, "-");
+    const syncId =
+      payload.sync_id || `bu-${bid.toLowerCase()}-${uname.toLowerCase()}`.replace(/[^a-z0-9-]+/g, "-");
     return {
       table: "branch_users",
       row: {
@@ -212,10 +203,11 @@ function toSupabaseRow(entity, payload, clientId, defaultBranchId = "") {
   }
 
   if (cleanEntity === "product") {
-    const slug = String(payload.name || "item")
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "") || "item";
+    const slug =
+      String(payload.name || "item")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "") || "item";
     const syncId = payload.sync_id || `prod-${slug}-${payload.id || Date.now()}`;
     const row = {
       sync_id: syncId,
@@ -230,17 +222,15 @@ function toSupabaseRow(entity, payload, clientId, defaultBranchId = "") {
       barcode_image_base64: String(payload.barcode_image_base64 || payload.barcodeImageBase64 || "").trim()
     };
     if (branchId) row.branch_id = branchId;
-    return {
-      table: "products",
-      row
-    };
+    return { table: "products", row };
   }
 
   if (cleanEntity === "customer") {
-    const slug = String(payload.name || "cust")
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "") || "cust";
+    const slug =
+      String(payload.name || "cust")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "") || "cust";
     const syncId = payload.sync_id || `cust-${slug}-${payload.id || Date.now()}`;
     const row = {
       sync_id: syncId,
@@ -251,29 +241,27 @@ function toSupabaseRow(entity, payload, clientId, defaultBranchId = "") {
       notes: String(payload.notes || "").trim()
     };
     if (branchId) row.branch_id = branchId;
-    return {
-      table: "customers",
-      row
-    };
+    return { table: "customers", row };
   }
 
   if (cleanEntity === "sale" || cleanEntity === "bill" || cleanEntity === "receipt") {
     const syncId = payload.sync_id || `bill-${payload.receiptNo || payload.id || Date.now()}`;
-    const itemsArr = Array.isArray(payload.items) && payload.items.length > 0
-      ? payload.items.map((it) => ({
-          name: it.name,
-          barcode: it.barcode || "",
-          sku: it.sku || "",
-          qty: Number(it.qty || 1),
-          price: Number(it.price || 0)
-        }))
-      : [
-          {
-            name: payload.productName || "Item",
-            qty: Number(payload.qty || 1),
-            price: Number(payload.unitPrice ?? payload.total ?? 0)
-          }
-        ];
+    const itemsArr =
+      Array.isArray(payload.items) && payload.items.length > 0
+        ? payload.items.map((it) => ({
+            name: it.name,
+            barcode: it.barcode || "",
+            sku: it.sku || "",
+            qty: Number(it.qty || 1),
+            price: Number(it.price || 0)
+          }))
+        : [
+            {
+              name: payload.productName || "Item",
+              qty: Number(payload.qty || 1),
+              price: Number(payload.unitPrice ?? payload.total ?? 0)
+            }
+          ];
 
     const row = {
       sync_id: syncId,
@@ -289,10 +277,7 @@ function toSupabaseRow(entity, payload, clientId, defaultBranchId = "") {
       items_json: JSON.stringify(itemsArr)
     };
     if (branchId) row.branch_id = branchId;
-    return {
-      table: "bills",
-      row
-    };
+    return { table: "bills", row };
   }
 
   if (cleanEntity === "table") {
@@ -307,17 +292,15 @@ function toSupabaseRow(entity, payload, clientId, defaultBranchId = "") {
       active_kot_sync_id: String(payload.active_kot_sync_id || "")
     };
     if (branchId) row.branch_id = branchId;
-    return {
-      table: "tables",
-      row
-    };
+    return { table: "tables", row };
   }
 
   if (cleanEntity === "kot") {
     const syncId = payload.sync_id || `kot-${Date.now()}`;
-    const itemsJson = typeof payload.items_json === "string"
-      ? payload.items_json
-      : JSON.stringify(Array.isArray(payload.items) ? payload.items : []);
+    const itemsJson =
+      typeof payload.items_json === "string"
+        ? payload.items_json
+        : JSON.stringify(Array.isArray(payload.items) ? payload.items : []);
     const row = {
       sync_id: syncId,
       client_id: clientId,
@@ -327,10 +310,7 @@ function toSupabaseRow(entity, payload, clientId, defaultBranchId = "") {
       items_json: itemsJson
     };
     if (branchId) row.branch_id = branchId;
-    return {
-      table: "kots",
-      row
-    };
+    return { table: "kots", row };
   }
 
   return null;
@@ -391,15 +371,7 @@ async function upsertSupabaseWithFallback(endpoint, headers, table, row) {
 async function pullRemoteWorkspaceData(endpoint, headers, clientId, state) {
   const encodedClient = encodeURIComponent(clientId);
 
-  const [
-    prodRes,
-    custRes,
-    billRes,
-    tblRes,
-    kotRes,
-    branchRes,
-    branchUsersRes
-  ] = await Promise.all([
+  const [prodRes, custRes, billRes, tblRes, kotRes, branchRes, branchUsersRes] = await Promise.all([
     fetch(`${endpoint}/rest/v1/products?client_id=eq.${encodedClient}&select=*`, { headers }),
     fetch(`${endpoint}/rest/v1/customers?client_id=eq.${encodedClient}&select=*`, { headers }),
     fetch(`${endpoint}/rest/v1/bills?client_id=eq.${encodedClient}&select=*`, { headers }),
@@ -462,7 +434,6 @@ async function pullRemoteWorkspaceData(endpoint, headers, clientId, state) {
     }
   }
 
-  // Products: branch-aware deduplication (match by sync_id OR (name + branch_id))
   if (prodRes.ok) {
     const remoteProds = await prodRes.json();
     if (Array.isArray(remoteProds)) {
@@ -479,19 +450,30 @@ async function pullRemoteWorkspaceData(endpoint, headers, clientId, state) {
           );
         });
         const mappedProd = {
-          id: existingIdx >= 0 ? state.products[existingIdx].id : rp.sync_id || `P_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          id:
+            existingIdx >= 0
+              ? state.products[existingIdx].id
+              : rp.sync_id || `P_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
           sync_id: rp.sync_id || `prod-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
           client_id: clientId,
           branch_id: remoteBranchId,
-          barcode: String(rp.barcode ?? (existingIdx >= 0 ? state.products[existingIdx].barcode : "") ?? "").trim(),
+          barcode: String(
+            rp.barcode ?? (existingIdx >= 0 ? state.products[existingIdx].barcode : "") ?? ""
+          ).trim(),
           sku: rp.sku || (existingIdx >= 0 ? state.products[existingIdx].sku : "SKU"),
           name,
-          purchasePrice: Number(rp.purchase_price ?? (existingIdx >= 0 ? state.products[existingIdx].purchasePrice : 0)),
+          purchasePrice: Number(
+            rp.purchase_price ?? (existingIdx >= 0 ? state.products[existingIdx].purchasePrice : 0)
+          ),
           salePrice: Number(rp.price ?? 0),
           stock: Number(rp.stock ?? 0),
-          image_base64: String(rp.image_base64 ?? (existingIdx >= 0 ? state.products[existingIdx].image_base64 : "") ?? ""),
+          image_base64: String(
+            rp.image_base64 ?? (existingIdx >= 0 ? state.products[existingIdx].image_base64 : "") ?? ""
+          ),
           barcode_image_base64: String(
-            rp.barcode_image_base64 ?? (existingIdx >= 0 ? state.products[existingIdx].barcode_image_base64 : "") ?? ""
+            rp.barcode_image_base64 ??
+              (existingIdx >= 0 ? state.products[existingIdx].barcode_image_base64 : "") ??
+              ""
           )
         };
         if (existingIdx >= 0) {
@@ -504,7 +486,6 @@ async function pullRemoteWorkspaceData(endpoint, headers, clientId, state) {
     }
   }
 
-  // Customers: full bidirectional pull by sync_id or (name + phone)
   if (custRes.ok) {
     const remoteCusts = await custRes.json();
     if (Array.isArray(remoteCusts)) {
@@ -515,10 +496,14 @@ async function pullRemoteWorkspaceData(endpoint, headers, clientId, state) {
         const existingIdx = state.customers.findIndex(
           (lc) =>
             (rc.sync_id && lc.sync_id === rc.sync_id) ||
-            (lc.name.trim().toLowerCase() === name.toLowerCase() && String(lc.phone || "").trim() === phone)
+            (lc.name.trim().toLowerCase() === name.toLowerCase() &&
+              String(lc.phone || "").trim() === phone)
         );
         const mappedCust = {
-          id: existingIdx >= 0 ? state.customers[existingIdx].id : rc.sync_id || `C_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          id:
+            existingIdx >= 0
+              ? state.customers[existingIdx].id
+              : rc.sync_id || `C_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
           sync_id: rc.sync_id || `cust-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
           client_id: clientId,
           branch_id: String(rc.branch_id || "").trim(),
@@ -537,7 +522,6 @@ async function pullRemoteWorkspaceData(endpoint, headers, clientId, state) {
     }
   }
 
-  // Bills
   if (billRes.ok) {
     const remoteBills = await billRes.json();
     if (Array.isArray(remoteBills)) {
@@ -560,7 +544,8 @@ async function pullRemoteWorkspaceData(endpoint, headers, clientId, state) {
           receiptNo,
           customerId: null,
           customerName: String(rb.customer_name || "v"),
-          productName: itemsArr.map((it) => `${it.name} x${it.qty || 1}`).join(", ") || "Bill Items",
+          productName:
+            itemsArr.map((it) => `${it.name} x${it.qty || 1}`).join(", ") || "Bill Items",
           items: itemsArr,
           qty: itemsArr.reduce((acc, it) => acc + Number(it.qty || 1), 0) || 1,
           unitPrice: total,
@@ -585,7 +570,6 @@ async function pullRemoteWorkspaceData(endpoint, headers, clientId, state) {
     }
   }
 
-  // Tables
   if (tblRes.ok) {
     const remoteTables = await tblRes.json();
     if (Array.isArray(remoteTables)) {
@@ -617,7 +601,6 @@ async function pullRemoteWorkspaceData(endpoint, headers, clientId, state) {
     }
   }
 
-  // KOTs
   if (kotRes.ok) {
     const remoteKots = await kotRes.json();
     if (Array.isArray(remoteKots)) {
@@ -658,7 +641,8 @@ async function pullRemoteWorkspaceData(endpoint, headers, clientId, state) {
 async function authorizeClientWithSupabase({ clientId, accessKey, role, username, branchId }) {
   const cleanId = String(clientId || "").trim();
   const cleanKey = String(accessKey || "").trim();
-  const cleanRole = String(role || "owner").trim().toLowerCase() === "branch" ? "branch" : "owner";
+  const cleanRole =
+    String(role || "owner").trim().toLowerCase() === "branch" ? "branch" : "owner";
   const cleanUsername = String(username || "").trim();
   const cleanBranchId = cleanRole === "branch" ? String(branchId || "").trim() : "";
 
@@ -714,9 +698,10 @@ async function authorizeClientWithSupabase({ clientId, accessKey, role, username
     }
     writeData(state);
 
-    const roleMsg = cleanRole === "branch"
-      ? `Branch: ${cleanBranchId}`
-      : `Owner (${state.branches.length} branches)`;
+    const roleMsg =
+      cleanRole === "branch"
+        ? `Branch: ${cleanBranchId}`
+        : `Owner (${state.branches.length} branches)`;
 
     return {
       ok: true,
@@ -773,7 +758,6 @@ async function syncNowWithSupabase() {
   }
 }
 
-// --- THERMAL PRINTING (DIRECT ESC/POS + WINDOWS DRIVER) ---
 function buildEscposBuffer(receiptPayload, printerCfg) {
   const ESC = 0x1b;
   const GS = 0x1d;
@@ -852,11 +836,10 @@ async function printViaEscpos(receiptPayload, printerCfg) {
     }
     await sendRawToNetwork(printerCfg.escposIp, printerCfg.escposPort || 9100, escBuf);
     return `Printed via ESC/POS TCP (${printerCfg.escposIp}:${printerCfg.escposPort || 9100})`;
-  } else {
-    const targetShare = printerCfg.escposSharePath || "\\\\localhost\\POS80";
-    await sendRawToWindowsShare(targetShare, escBuf);
-    return `Printed via ESC/POS Share (${targetShare})`;
   }
+  const targetShare = printerCfg.escposSharePath || "\\\\localhost\\POS80";
+  await sendRawToWindowsShare(targetShare, escBuf);
+  return `Printed via ESC/POS Share (${targetShare})`;
 }
 
 function printViaWindowsDriver(receiptPayload, printerCfg) {
@@ -943,7 +926,9 @@ function printViaWindowsDriver(receiptPayload, printerCfg) {
         if (!success) {
           reject(new Error(failureReason || "Windows driver print canceled or failed"));
         } else {
-          resolve(`Printed via Windows Driver${printerCfg.driverDeviceName ? ` (${printerCfg.driverDeviceName})` : ""}`);
+          resolve(
+            `Printed via Windows Driver${printerCfg.driverDeviceName ? ` (${printerCfg.driverDeviceName})` : ""}`
+          );
         }
       });
     });
@@ -1023,10 +1008,9 @@ app.whenReady().then(() => {
       if (mode === "driver") {
         const msg = await printViaWindowsDriver(receiptPayload, printerCfg);
         return { ok: true, message: msg };
-      } else {
-        const msg = await printViaEscpos(receiptPayload, printerCfg);
-        return { ok: true, message: msg };
       }
+      const msg = await printViaEscpos(receiptPayload, printerCfg);
+      return { ok: true, message: msg };
     } catch (err) {
       return { ok: false, message: `Print failed: ${err.message}` };
     }
