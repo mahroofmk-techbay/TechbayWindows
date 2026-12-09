@@ -176,7 +176,6 @@ function formatFetchError(err) {
   return parts.join(" | ") || String(err);
 }
 
-
 function escapeXml(str) {
   return String(str ?? "")
     .replace(/&/g, "&amp;")
@@ -185,6 +184,7 @@ function escapeXml(str) {
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
 }
+
 function toSupabaseRow(entity, payload, clientId, defaultBranchId = "") {
   const cleanEntity = String(entity || "").toLowerCase();
   const branchId = String(payload.branch_id || payload.branchId || defaultBranchId || "").trim();
@@ -547,39 +547,81 @@ async function pullRemoteWorkspaceData(endpoint, headers, clientId, state) {
     const remoteBills = await billRes.json();
     if (Array.isArray(remoteBills)) {
       for (const rb of remoteBills) {
-        const receiptNo = String(rb.receipt_no || rb.sync_id || "").trim();
-        if (!receiptNo) continue;
-        let itemsArr = [];
-        try {
-          itemsArr = JSON.parse(rb.items_json || "[]");
-        } catch {
-          itemsArr = [];
+        if (!rb || typeof rb !== "object") continue;
+        const statusUpper = String(rb.status || "COMPLETED").trim().toUpperCase();
+        if (statusUpper === "DRAFT" || statusUpper === "DISCARDED") continue;
+
+        const syncId = String(rb.sync_id || rb.id || "").trim();
+        const receiptNo = String(rb.receipt_no ?? rb.receiptNo ?? rb.bill_no ?? syncId).trim();
+        if (!receiptNo && !syncId) continue;
+
+        let rawItems = rb.items_json ?? rb.items ?? [];
+        if (typeof rawItems === "string") {
+          try {
+            rawItems = rawItems.trim() ? JSON.parse(rawItems) : [];
+          } catch {
+            rawItems = [];
+          }
         }
-        const total = Number(rb.total || 0);
-        const rawDate = String(rb.bill_date || rb.created_at || new Date().toISOString()).slice(0, 10);
+        if (!Array.isArray(rawItems)) rawItems = [];
+
+        const itemsArr = rawItems.map((it) => {
+          const itemObj = it && typeof it === "object" ? it : { name: String(it || "Item") };
+          const qty = Number(itemObj.qty ?? itemObj.quantity ?? 1) || 1;
+          const price = Number(itemObj.price ?? itemObj.rate ?? itemObj.unitPrice ?? 0) || 0;
+          return {
+            name: String(itemObj.name ?? itemObj.item_name ?? itemObj.productName ?? "Item").trim(),
+            barcode: String(itemObj.barcode || "").trim(),
+            sku: String(itemObj.sku || "").trim(),
+            qty,
+            price
+          };
+        });
+
+        const total =
+          Number(rb.total ?? rb.final_total ?? rb.total_amount ?? rb.subtotal ?? 0) || 0;
+        const subtotal = Number(rb.subtotal ?? rb.sub_total ?? total) || 0;
+        const rawDateSource = String(
+          rb.bill_date || rb.billDate || rb.date || rb.created_at || new Date().toISOString()
+        ).trim();
+        const rawDate = rawDateSource.slice(0, 10);
+
         const mappedSale = {
-          id: rb.sync_id || `S_${receiptNo}`,
-          sync_id: rb.sync_id || `bill-${receiptNo}`,
-          client_id: clientId,
-          branch_id: String(rb.branch_id || "").trim(),
-          receiptNo,
-          customerId: null,
-          customerName: String(rb.customer_name || "v"),
+          id: syncId || `S_${receiptNo}`,
+          sync_id: syncId || `bill-${receiptNo}`,
+          client_id: String(rb.client_id || clientId).trim(),
+          branch_id: String(rb.branch_id ?? rb.branchId ?? "").trim(),
+          receiptNo: receiptNo || syncId,
+          customerId: rb.customer_id ?? null,
+          customerName: String(rb.customer_name ?? rb.customerName ?? "Walk-in Customer").trim(),
           productName:
-            itemsArr.map((it) => `${it.name} x${it.qty || 1}`).join(", ") || "Bill Items",
+            itemsArr.length > 0
+              ? itemsArr.map((it) => `${it.name} x${it.qty}`).join(", ")
+              : String(rb.product_name || rb.productName || "Bill Items"),
           items: itemsArr,
-          qty: itemsArr.reduce((acc, it) => acc + Number(it.qty || 1), 0) || 1,
-          unitPrice: total,
-          subtotal: Number(rb.subtotal ?? total),
-          discount: Number(rb.discount || 0),
-          payment_method: String(rb.payment_method || "Cash"),
+          qty:
+            itemsArr.length > 0
+              ? itemsArr.reduce((acc, it) => acc + Number(it.qty || 1), 0)
+              : Number(rb.qty || 1),
+          unitPrice: Number(rb.unitPrice ?? rb.unit_price ?? total) || 0,
+          subtotal,
+          discount: Number(rb.discount ?? 0) || 0,
+          paid_amount: Number(rb.paid_amount ?? total) || 0,
+          credit_due: Number(rb.credit_due ?? 0) || 0,
+          payment_method: String(
+            rb.payment_method ?? rb.paymentMethod ?? rb.payment_mode ?? "Cash"
+          ).trim(),
+          bill_text: String(rb.bill_text ?? ""),
+          status: statusUpper,
           total,
           date: rawDate,
-          timeStr: String(rb.time_str || "")
+          timeStr: String(rb.time_str ?? rb.timeStr ?? "").trim()
         };
 
         const existingIdx = state.sales.findIndex(
-          (ls) => (rb.sync_id && ls.sync_id === rb.sync_id) || ls.receiptNo === receiptNo
+          (ls) =>
+            (mappedSale.sync_id && ls.sync_id === mappedSale.sync_id) ||
+            (mappedSale.receiptNo && ls.receiptNo === mappedSale.receiptNo)
         );
         if (existingIdx >= 0) {
           state.sales[existingIdx] = { ...state.sales[existingIdx], ...mappedSale };
