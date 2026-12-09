@@ -2,28 +2,37 @@
   "name": "techbay-pos-desktop",
   "version": "1.0.0",
   "description": "Techbay POS Windows Desktop App synced with Supabase",
+  "author": "TechBay POS",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "build:win": "electron-builder --win --x64",
     "dist:win": "electron-builder --win --x64"
   },
-  "dependencies": {
-    "electron-store": "^8.2.0"
-  },
+  "files": [
+    "main.js",
+    "preload.js",
+    "renderer/**/*"
+  ],
   "devDependencies": {
     "electron": "^32.2.0",
     "electron-builder": "^25.1.8"
   },
- "build": {
-  "appId": "com.techbay.billing.desktop",
-  "productName": "Techbay POS",
-  "publish": null,
-  "win": {
-    "target": [
-      "nsis",
-      "portable"
-    ]
+  "build": {
+    "appId": "com.techbay.billing.desktop",
+    "productName": "Techbay POS",
+    "publish": null,
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
   }
- } 
 }
