@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain } = require("electron");
+const { app, BrowserWindow, ipcMain, net: electronNet } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const net = require("net");
@@ -6,6 +6,20 @@ const os = require("os");
 const { execFile } = require("child_process");
 
 const DATA_FILE = path.join(app.getPath("userData"), "pos-data.json");
+
+// Use Chromium's network stack (system proxy, system certificates, Windows DNS) instead of Node's fetch.
+// Node's fetch ignores the Windows proxy settings and fails with a bare "fetch failed" on some networks.
+function httpFetch(url, options) {
+  return electronNet.fetch(url, options);
+}
+
+function describeFetchError(err) {
+  const parts = [err && err.message ? err.message : String(err)];
+  const cause = err && err.cause;
+  if (cause) parts.push(cause.code || cause.message || String(cause));
+  return parts.join(" - ");
+}
+
 
 const DEFAULT_SUPABASE_URL = "https://ibqdujwkwgqptajgpjll.supabase.co";
 const DEFAULT_SUPABASE_ANON_KEY =
@@ -318,7 +332,7 @@ function toSupabaseRow(entity, payload, clientId, defaultBranchId = "") {
 }
 
 async function upsertSupabaseWithFallback(endpoint, headers, table, row) {
-  let res = await fetch(`${endpoint}/rest/v1/${table}?on_conflict=sync_id`, {
+  let res = await httpFetch(`${endpoint}/rest/v1/${table}?on_conflict=sync_id`, {
     method: "POST",
     headers: {
       ...headers,
@@ -351,7 +365,7 @@ async function upsertSupabaseWithFallback(endpoint, headers, table, row) {
       }
     }
     if (stripped) {
-      res = await fetch(`${endpoint}/rest/v1/${table}?on_conflict=sync_id`, {
+      res = await httpFetch(`${endpoint}/rest/v1/${table}?on_conflict=sync_id`, {
         method: "POST",
         headers: {
           ...headers,
@@ -373,13 +387,13 @@ async function pullRemoteWorkspaceData(endpoint, headers, clientId, state) {
   const encodedClient = encodeURIComponent(clientId);
 
   const [prodRes, custRes, billRes, tblRes, kotRes, branchRes, branchUsersRes] = await Promise.all([
-    fetch(`${endpoint}/rest/v1/products?client_id=eq.${encodedClient}&select=*`, { headers }),
-    fetch(`${endpoint}/rest/v1/customers?client_id=eq.${encodedClient}&select=*`, { headers }),
-    fetch(`${endpoint}/rest/v1/bills?client_id=eq.${encodedClient}&select=*`, { headers }),
-    fetch(`${endpoint}/rest/v1/tables?client_id=eq.${encodedClient}&select=*`, { headers }),
-    fetch(`${endpoint}/rest/v1/kots?client_id=eq.${encodedClient}&select=*`, { headers }),
-    fetch(`${endpoint}/rest/v1/branches?client_id=eq.${encodedClient}&select=*`, { headers }).catch(() => null),
-    fetch(`${endpoint}/rest/v1/branch_users?client_id=eq.${encodedClient}&select=*`, { headers }).catch(() => null)
+    httpFetch(`${endpoint}/rest/v1/products?client_id=eq.${encodedClient}&select=*`, { headers }),
+    httpFetch(`${endpoint}/rest/v1/customers?client_id=eq.${encodedClient}&select=*`, { headers }),
+    httpFetch(`${endpoint}/rest/v1/bills?client_id=eq.${encodedClient}&select=*`, { headers }),
+    httpFetch(`${endpoint}/rest/v1/tables?client_id=eq.${encodedClient}&select=*`, { headers }),
+    httpFetch(`${endpoint}/rest/v1/kots?client_id=eq.${encodedClient}&select=*`, { headers }),
+    httpFetch(`${endpoint}/rest/v1/branches?client_id=eq.${encodedClient}&select=*`, { headers }).catch(() => null),
+    httpFetch(`${endpoint}/rest/v1/branch_users?client_id=eq.${encodedClient}&select=*`, { headers }).catch(() => null)
   ]);
 
   let pulledProducts = 0;
@@ -669,7 +683,7 @@ async function authorizeClientWithSupabase({ clientId, accessKey, role, username
       const queryUrl =
         `${endpoint}/rest/v1/${tbl}?client_id=eq.${encodeURIComponent(cleanId)}` +
         `&access_key=eq.${encodeURIComponent(cleanKey)}&select=*`;
-      const attempt = await fetch(queryUrl, { headers });
+      const attempt = await httpFetch(queryUrl, { headers });
       if (attempt.ok) {
         res = attempt;
         break;
@@ -721,7 +735,7 @@ async function authorizeClientWithSupabase({ clientId, accessKey, role, username
       message: `Authorized ${state.auth.clientName} [${roleMsg}] — Pulled ${pulled.pulledProducts} products, ${pulled.pulledCustomers} customers, ${pulled.pulledBills} bills`
     };
   } catch (err) {
-    return { ok: false, message: `Connection failed: ${err.message}` };
+    return { ok: false, message: `Connection failed: ${describeFetchError(err)}` };
   }
 }
 
@@ -767,7 +781,7 @@ async function syncNowWithSupabase() {
       message: `Synced (${pushedCount} pushed | +${pulled.pulledProducts} products, +${pulled.pulledCustomers} customers, +${pulled.pulledBills} bills)`
     };
   } catch (err) {
-    return { ok: false, message: `Sync error: ${err.message}` };
+    return { ok: false, message: `Sync error: ${describeFetchError(err)}` };
   }
 }
 
