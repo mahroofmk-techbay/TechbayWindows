@@ -660,14 +660,26 @@ async function authorizeClientWithSupabase({ clientId, accessKey, role, username
   const headers = getSupabaseHeaders(apiKey);
 
   try {
-    const queryUrl =
-      `${endpoint}/rest/v1/clients?client_id=eq.${encodeURIComponent(cleanId)}` +
-      `&access_key=eq.${encodeURIComponent(cleanKey)}&select=*`;
-
-    const res = await fetch(queryUrl, { headers });
-    if (!res.ok) {
-      const errText = await res.text();
-      return { ok: false, message: `Server error (${res.status}): ${errText}` };
+    // The Android app verifies licenses in "client_workspaces", so try that table first.
+    // Older setups used a table called "clients": only fall back to it when the first one does not exist (HTTP 404).
+    const authTables = ["client_workspaces", "clients"];
+    let res = null;
+    let lastError = "";
+    for (const tbl of authTables) {
+      const queryUrl =
+        `${endpoint}/rest/v1/${tbl}?client_id=eq.${encodeURIComponent(cleanId)}` +
+        `&access_key=eq.${encodeURIComponent(cleanKey)}&select=*`;
+      const attempt = await fetch(queryUrl, { headers });
+      if (attempt.ok) {
+        res = attempt;
+        break;
+      }
+      const errText = await attempt.text();
+      lastError = `table "${tbl}" returned ${attempt.status}: ${errText}`;
+      if (attempt.status !== 404) break;
+    }
+    if (!res) {
+      return { ok: false, message: `Server error - ${lastError}` };
     }
 
     const rows = await res.json();
