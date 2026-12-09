@@ -304,19 +304,19 @@ function applyAuthVisibility() {
 }
 
 function escapeXml(str) {
-  return String(str || "")
-    .replace(/&/g, "&")
-    .replace(/</g, "<")
-    .replace(/>/g, ">")
-    .replace(/"/g, """);
+  return String(str || '')
+    .replace(/&/g, '&')
+    .replace(/</g, '<')
+    .replace(/>/g, '>')
+    .replace(/"/g, '"');
 }
 
 function escapeAttr(str) {
-  return String(str || "")
-    .replace(/&/g, "&")
-    .replace(/"/g, """)
-    .replace(/</g, "<")
-    .replace(/>/g, ">");
+  return String(str || '')
+    .replace(/&/g, '&')
+    .replace(/"/g, '"')
+    .replace(/</g, '<')
+    .replace(/>/g, '>');
 }
 
 function resolveProductImageSrc(prod) {
