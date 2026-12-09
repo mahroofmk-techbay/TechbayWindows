@@ -157,12 +157,12 @@ function getSupabaseHeaders(apiKey, extra = {}) {
 }
 
 function escapeXml(str) {
-  return String(str || "")
-    .replace(/&/g, "&")
-    .replace(/</g, "<")
-    .replace(/>/g, ">")
-    .replace(/"/g, """)
-    .replace(/'/g, "'");
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 function toSupabaseRow(entity, payload, clientId, defaultBranchId = "") {
