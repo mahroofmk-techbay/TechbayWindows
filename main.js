@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, net: electronNet } = require("electron");
+const { app, BrowserWindow, ipcMain } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const net = require("net");
@@ -6,20 +6,6 @@ const os = require("os");
 const { execFile } = require("child_process");
 
 const DATA_FILE = path.join(app.getPath("userData"), "pos-data.json");
-
-// Use Chromium's network stack (system proxy, system certificates, Windows DNS) instead of Node's fetch.
-// Node's fetch ignores the Windows proxy settings and fails with a bare "fetch failed" on some networks.
-function httpFetch(url, options) {
-  return electronNet.fetch(url, options);
-}
-
-function describeFetchError(err) {
-  const parts = [err && err.message ? err.message : String(err)];
-  const cause = err && err.cause;
-  if (cause) parts.push(cause.code || cause.message || String(cause));
-  return parts.join(" - ");
-}
-
 
 const DEFAULT_SUPABASE_URL = "https://ibqdujwkwgqptajgpjll.supabase.co";
 const DEFAULT_SUPABASE_ANON_KEY =
@@ -172,11 +158,11 @@ function getSupabaseHeaders(apiKey, extra = {}) {
 
 function escapeXml(str) {
   return String(str || "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
+    .replace(/&/g, "&")
+    .replace(/</g, "<")
+    .replace(/>/g, ">")
+    .replace(/"/g, """)
+    .replace(/'/g, "'");
 }
 
 function toSupabaseRow(entity, payload, clientId, defaultBranchId = "") {
@@ -332,7 +318,7 @@ function toSupabaseRow(entity, payload, clientId, defaultBranchId = "") {
 }
 
 async function upsertSupabaseWithFallback(endpoint, headers, table, row) {
-  let res = await httpFetch(`${endpoint}/rest/v1/${table}?on_conflict=sync_id`, {
+  let res = await fetch(`${endpoint}/rest/v1/${table}?on_conflict=sync_id`, {
     method: "POST",
     headers: {
       ...headers,
@@ -365,7 +351,7 @@ async function upsertSupabaseWithFallback(endpoint, headers, table, row) {
       }
     }
     if (stripped) {
-      res = await httpFetch(`${endpoint}/rest/v1/${table}?on_conflict=sync_id`, {
+      res = await fetch(`${endpoint}/rest/v1/${table}?on_conflict=sync_id`, {
         method: "POST",
         headers: {
           ...headers,
@@ -387,13 +373,13 @@ async function pullRemoteWorkspaceData(endpoint, headers, clientId, state) {
   const encodedClient = encodeURIComponent(clientId);
 
   const [prodRes, custRes, billRes, tblRes, kotRes, branchRes, branchUsersRes] = await Promise.all([
-    httpFetch(`${endpoint}/rest/v1/products?client_id=eq.${encodedClient}&select=*`, { headers }),
-    httpFetch(`${endpoint}/rest/v1/customers?client_id=eq.${encodedClient}&select=*`, { headers }),
-    httpFetch(`${endpoint}/rest/v1/bills?client_id=eq.${encodedClient}&select=*`, { headers }),
-    httpFetch(`${endpoint}/rest/v1/tables?client_id=eq.${encodedClient}&select=*`, { headers }),
-    httpFetch(`${endpoint}/rest/v1/kots?client_id=eq.${encodedClient}&select=*`, { headers }),
-    httpFetch(`${endpoint}/rest/v1/branches?client_id=eq.${encodedClient}&select=*`, { headers }).catch(() => null),
-    httpFetch(`${endpoint}/rest/v1/branch_users?client_id=eq.${encodedClient}&select=*`, { headers }).catch(() => null)
+    fetch(`${endpoint}/rest/v1/products?client_id=eq.${encodedClient}&select=*`, { headers }),
+    fetch(`${endpoint}/rest/v1/customers?client_id=eq.${encodedClient}&select=*`, { headers }),
+    fetch(`${endpoint}/rest/v1/bills?client_id=eq.${encodedClient}&select=*`, { headers }),
+    fetch(`${endpoint}/rest/v1/tables?client_id=eq.${encodedClient}&select=*`, { headers }),
+    fetch(`${endpoint}/rest/v1/kots?client_id=eq.${encodedClient}&select=*`, { headers }),
+    fetch(`${endpoint}/rest/v1/branches?client_id=eq.${encodedClient}&select=*`, { headers }).catch(() => null),
+    fetch(`${endpoint}/rest/v1/branch_users?client_id=eq.${encodedClient}&select=*`, { headers }).catch(() => null)
   ]);
 
   let pulledProducts = 0;
@@ -653,6 +639,50 @@ async function pullRemoteWorkspaceData(endpoint, headers, clientId, state) {
   return { pulledProducts, pulledCustomers, pulledBills, pulledTables, pulledKots, pulledBranches };
 }
 
+async function fetchWorkspaceMatch(endpoint, headers, table, cleanId, cleanKey) {
+  const attempts = [
+    `${endpoint}/rest/v1/${table}?client_id=eq.${encodeURIComponent(cleanId)}&access_key=eq.${encodeURIComponent(cleanKey)}&select=*`,
+    `${endpoint}/rest/v1/${table}?workspace_id=eq.${encodeURIComponent(cleanId)}&access_key=eq.${encodeURIComponent(cleanKey)}&select=*`,
+    `${endpoint}/rest/v1/${table}?client_id=eq.${encodeURIComponent(cleanId)}&select=*`
+  ];
+
+  let lastStatus = 0;
+  let lastBody = "";
+
+  for (const url of attempts) {
+    const res = await fetch(url, { headers });
+    if (res.ok) {
+      const rows = await res.json();
+      if (Array.isArray(rows) && rows.length > 0) {
+        if (url.includes("&select=*") && !url.includes("access_key=")) {
+          const matched = rows.filter((r) => {
+            const possibleKeys = [r.access_key, r.api_key, r.passcode, r.password, r.pin, r.key]
+              .filter((v) => v !== undefined && v !== null)
+              .map((v) => String(v).trim());
+            return possibleKeys.includes(cleanKey);
+          });
+          if (matched.length > 0) {
+            return { ok: true, rows: matched };
+          }
+          return { ok: false, notFound: true, message: "Invalid Client ID or Access Key." };
+        }
+        return { ok: true, rows };
+      }
+      lastStatus = res.status;
+      lastBody = "No matching record";
+    } else {
+      lastStatus = res.status;
+      lastBody = await res.text();
+    }
+  }
+
+  return {
+    ok: false,
+    status: lastStatus,
+    message: `Table "${table}" (${lastStatus}): ${lastBody}`
+  };
+}
+
 async function authorizeClientWithSupabase({ clientId, accessKey, role, username, branchId }) {
   const cleanId = String(clientId || "").trim();
   const cleanKey = String(accessKey || "").trim();
@@ -674,52 +704,74 @@ async function authorizeClientWithSupabase({ clientId, accessKey, role, username
   const headers = getSupabaseHeaders(apiKey);
 
   try {
-    // The Android app verifies licenses in "client_workspaces", so try that table first.
-    // Older setups used a table called "clients": only fall back to it when the first one does not exist (HTTP 404).
     const authTables = ["client_workspaces", "clients"];
-    let res = null;
-    let lastError = "";
+    let matchedRows = null;
+    const errors = [];
+
     for (const tbl of authTables) {
-      const queryUrl =
-        `${endpoint}/rest/v1/${tbl}?client_id=eq.${encodeURIComponent(cleanId)}` +
-        `&access_key=eq.${encodeURIComponent(cleanKey)}&select=*`;
-      const attempt = await httpFetch(queryUrl, { headers });
-      if (attempt.ok) {
-        res = attempt;
+      const result = await fetchWorkspaceMatch(endpoint, headers, tbl, cleanId, cleanKey);
+      if (result.ok && result.rows && result.rows.length > 0) {
+        matchedRows = result.rows;
         break;
       }
-      const errText = await attempt.text();
-      lastError = `table "${tbl}" returned ${attempt.status}: ${errText}`;
-      if (attempt.status !== 404) break;
-    }
-    if (!res) {
-      return { ok: false, message: `Server error - ${lastError}` };
+      if (result.notFound) {
+        return { ok: false, message: result.message };
+      }
+      errors.push(result.message);
     }
 
-    const rows = await res.json();
-    if (!Array.isArray(rows) || rows.length === 0) {
-      return { ok: false, message: "Invalid Client ID or Access Key." };
+    if (!matchedRows) {
+      const joinedErr = errors.join(" | ");
+      if (joinedErr.includes("permission denied") || joinedErr.includes("42501")) {
+        return {
+          ok: false,
+          message: "Permission denied (RLS) reading workspace table. Check Supabase RLS policies for anon key."
+        };
+      }
+      return {
+        ok: false,
+        message: `Invalid Client ID or Access Key. (${joinedErr})`
+      };
     }
 
-    const client = rows[0];
-    if (client.is_active === false) {
+    const client = matchedRows[0];
+    if (client.is_active === false || String(client.status || "").toLowerCase() === "inactive") {
       return { ok: false, message: "This client license is inactive. Contact administrator." };
     }
 
+    const resolvedClientId = String(client.client_id || client.workspace_id || cleanId).trim();
+    const resolvedClientName = String(
+      client.client_name || client.workspace_name || client.business_name || resolvedClientId
+    ).trim();
+
     state.auth = {
       authorized: true,
-      clientId: client.client_id,
-      clientName: client.client_name || client.client_id,
+      clientId: resolvedClientId,
+      clientName: resolvedClientName,
       role: cleanRole,
       username: cleanUsername,
       assignedBranchId: cleanBranchId,
       activeBranchId: cleanBranchId
     };
-    state.company.taxId = client.client_id;
+    state.company.taxId = resolvedClientId;
     state.company.cloudEndpoint = endpoint;
     state.company.cloudApiKey = apiKey;
 
-    const pulled = await pullRemoteWorkspaceData(endpoint, headers, client.client_id, state);
+    let pulled = {
+      pulledProducts: 0,
+      pulledCustomers: 0,
+      pulledBills: 0,
+      pulledTables: 0,
+      pulledKots: 0,
+      pulledBranches: 0
+    };
+
+    try {
+      pulled = await pullRemoteWorkspaceData(endpoint, headers, resolvedClientId, state);
+    } catch (pullErr) {
+      console.error("Workspace pull warning:", pullErr.message);
+    }
+
     if (cleanRole === "owner" && !state.auth.activeBranchId && state.branches.length > 0) {
       state.auth.activeBranchId = String(state.branches[0].branch_id || "").trim();
     }
@@ -735,7 +787,7 @@ async function authorizeClientWithSupabase({ clientId, accessKey, role, username
       message: `Authorized ${state.auth.clientName} [${roleMsg}] — Pulled ${pulled.pulledProducts} products, ${pulled.pulledCustomers} customers, ${pulled.pulledBills} bills`
     };
   } catch (err) {
-    return { ok: false, message: `Connection failed: ${describeFetchError(err)}` };
+    return { ok: false, message: `Connection failed: ${err.message}` };
   }
 }
 
@@ -781,7 +833,7 @@ async function syncNowWithSupabase() {
       message: `Synced (${pushedCount} pushed | +${pulled.pulledProducts} products, +${pulled.pulledCustomers} customers, +${pulled.pulledBills} bills)`
     };
   } catch (err) {
-    return { ok: false, message: `Sync error: ${describeFetchError(err)}` };
+    return { ok: false, message: `Sync error: ${err.message}` };
   }
 }
 
