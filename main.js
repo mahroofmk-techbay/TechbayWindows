@@ -7,9 +7,9 @@ const { execFile } = require("child_process");
 
 const DATA_FILE = path.join(app.getPath("userData"), "pos-data.json");
 
-const DEFAULT_SUPABASE_URL = "https://twhnslhtzckcslpbmjip.supabase.co";
+const DEFAULT_SUPABASE_URL = "https://ibqdujwkwgqptajgpjll.supabase.co";
 const DEFAULT_SUPABASE_ANON_KEY =
-  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR3aG5zbGh0emNrY3NscGJtamlwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjE2MDk5NTYsImV4cCI6MjA3NzE4NTk1Nn0.y52q9p5e_U07O4aQ44V-u1hZ02aC6B07i7_N95A85iQ";
+  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImlicWR1andrd2dxcHRhamdwamxsIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU2Nzk3ODMsImV4cCI6MjExMTI1NTc4M30.KmPNvy8aEnL3GyYS03lS0dW7slnRMaddIN0B0N_qw30";
 
 const BILL_LOCK_THRESHOLD = 5;
 const UNLOCK_CODE = "151292694";
@@ -157,7 +157,7 @@ function getSupabaseHeaders(apiKey, extra = {}) {
 }
 
 function escapeXml(str) {
-  return String(str || "")
+  return String(str || '')
     .replace(/&/g, '&')
     .replace(/</g, '<')
     .replace(/>/g, '>')
@@ -948,7 +948,7 @@ function createWindow() {
       nodeIntegration: false
     }
   });
-mainWindow.loadFile(path.join(__dirname, "renderer", "index.html"));
+  mainWindow.loadFile(path.join(__dirname, "renderer", "index.html"));
 }
 
 app.whenReady().then(() => {
