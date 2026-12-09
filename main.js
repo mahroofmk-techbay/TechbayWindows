@@ -948,7 +948,8 @@ function createWindow() {
       nodeIntegration: false
     }
   });
-  mainWindow.loadFile("index.html");
+  renderer/index.html:
+mainWindow.loadFile(path.join(__dirname, "renderer", "index.html"));
 }
 
 app.whenReady().then(() => {
