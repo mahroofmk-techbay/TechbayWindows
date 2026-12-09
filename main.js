@@ -156,6 +156,27 @@ function getSupabaseHeaders(apiKey, extra = {}) {
   };
 }
 
+function normalizeSupabaseEndpoint(rawEndpoint) {
+  const candidate = String(rawEndpoint || "").trim() || DEFAULT_SUPABASE_URL;
+  const withProtocol = /^https?:\/\//i.test(candidate) ? candidate : `https://${candidate}`;
+  const parsed = new URL(withProtocol);
+  return parsed.toString().replace(/\/+$/, "");
+}
+
+function formatFetchError(err) {
+  if (!err) return "Unknown network error";
+  const parts = [];
+  if (err.message) parts.push(err.message);
+  if (err.cause) {
+    if (err.cause.code) parts.push(`code=${err.cause.code}`);
+    if (err.cause.message && err.cause.message !== err.message) {
+      parts.push(err.cause.message);
+    }
+  }
+  return parts.join(" | ") || String(err);
+}
+
+
 function escapeXml(str) {
   return String(str ?? "")
     .replace(/&/g, "&amp;")
@@ -164,7 +185,6 @@ function escapeXml(str) {
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
 }
-
 function toSupabaseRow(entity, payload, clientId, defaultBranchId = "") {
   const cleanEntity = String(entity || "").toLowerCase();
   const branchId = String(payload.branch_id || payload.branchId || defaultBranchId || "").trim();
@@ -699,8 +719,14 @@ async function authorizeClientWithSupabase({ clientId, accessKey, role, username
   }
 
   const state = readData();
-  const endpoint = (state.company.cloudEndpoint || DEFAULT_SUPABASE_URL).replace(/\/$/, "");
-  const apiKey = state.company.cloudApiKey || DEFAULT_SUPABASE_ANON_KEY;
+  let endpoint = DEFAULT_SUPABASE_URL;
+  try {
+    endpoint = normalizeSupabaseEndpoint(state.company?.cloudEndpoint);
+  } catch {
+    endpoint = DEFAULT_SUPABASE_URL;
+  }
+
+  const apiKey = String(state.company?.cloudApiKey || DEFAULT_SUPABASE_ANON_KEY).trim() || DEFAULT_SUPABASE_ANON_KEY;
   const headers = getSupabaseHeaders(apiKey);
 
   try {
@@ -787,7 +813,7 @@ async function authorizeClientWithSupabase({ clientId, accessKey, role, username
       message: `Authorized ${state.auth.clientName} [${roleMsg}] — Pulled ${pulled.pulledProducts} products, ${pulled.pulledCustomers} customers, ${pulled.pulledBills} bills`
     };
   } catch (err) {
-    return { ok: false, message: `Connection failed: ${err.message}` };
+    return { ok: false, message: `Connection failed: ${formatFetchError(err)}` };
   }
 }
 
@@ -797,8 +823,13 @@ async function syncNowWithSupabase() {
     return { ok: false, message: "Authorize client first before syncing." };
   }
 
-  const endpoint = (state.company.cloudEndpoint || DEFAULT_SUPABASE_URL).replace(/\/$/, "");
-  const apiKey = state.company.cloudApiKey || DEFAULT_SUPABASE_ANON_KEY;
+  let endpoint = DEFAULT_SUPABASE_URL;
+  try {
+    endpoint = normalizeSupabaseEndpoint(state.company?.cloudEndpoint);
+  } catch {
+    endpoint = DEFAULT_SUPABASE_URL;
+  }
+  const apiKey = String(state.company?.cloudApiKey || DEFAULT_SUPABASE_ANON_KEY).trim() || DEFAULT_SUPABASE_ANON_KEY;
   const clientId = state.auth.clientId;
   const defaultBranchId =
     state.auth.role === "branch"
@@ -833,7 +864,7 @@ async function syncNowWithSupabase() {
       message: `Synced (${pushedCount} pushed | +${pulled.pulledProducts} products, +${pulled.pulledCustomers} customers, +${pulled.pulledBills} bills)`
     };
   } catch (err) {
-    return { ok: false, message: `Sync error: ${err.message}` };
+    return { ok: false, message: `Sync error: ${formatFetchError(err)}` };
   }
 }
 
@@ -1091,7 +1122,7 @@ app.whenReady().then(() => {
       const msg = await printViaEscpos(receiptPayload, printerCfg);
       return { ok: true, message: msg };
     } catch (err) {
-      return { ok: false, message: `Print failed: ${err.message}` };
+      return { ok: false, message: `Print failed: ${formatFetchError(err)}` };
     }
   });
 
